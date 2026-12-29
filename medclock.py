@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""MedClock V0.5 — on-device reminder and alarm prototype."""
+"""MedClock V0.6 — on-device reminder and alarm prototype."""
 
 import argparse
 from datetime import datetime, date, timedelta
@@ -12,7 +12,8 @@ import time
 
 from display_test import framebuffer_stride, frame_bytes, write_frame, pygame
 from medclock_state import AppState
-from medclock_network import IPButton, local_ipv4, NetworkStatus
+from medclock_network import IPButton, HoldButton, local_ipv4, NetworkStatus
+from medclock_wifi import WifiClient, wifi_call
 from medclock_store import Store, data_dir, ZONE
 from medclock_audio import AlarmAudio
 from medclock_tones import VOLUME_STEP
@@ -160,13 +161,17 @@ def main():
     parser.add_argument("--volume-up-button", type=int, default=27, help="BCM GPIO of button 1 (louder)")
     parser.add_argument("--volume-down-button", type=int, default=23, help="BCM GPIO of button 2 (quieter)")
     parser.add_argument("--no-volume-buttons", action="store_true", help="Disable physical volume buttons")
+    parser.add_argument("--setup-button", type=int, default=18, help="BCM GPIO of button 4 (hold 3 seconds)")
+    parser.add_argument("--no-setup-button", action="store_true", help="Disable the WLAN setup button")
     parser.add_argument("--network-interface", default="wlan0", help="Network interface for the IP view")
     parser.add_argument("--audio-device", default="plughw:CARD=Device,DEV=0", help="ALSA playback device")
     parser.add_argument("--preview-dir", type=Path, help="Save UI PNGs instead of opening hardware")
     args = parser.parse_args()
     pins = ([] if args.no_ip_button else [args.ip_button]) + ([] if args.no_volume_buttons else [args.volume_up_button, args.volume_down_button])
+    if not args.no_setup_button:
+        pins.append(args.setup_button)
     if not args.preview_dir and len(set(pins)) != len(pins):
-        parser.error("IP- und Lautstärketaster müssen unterschiedliche GPIOs verwenden.")
+        parser.error("Alle Taster müssen unterschiedliche GPIOs verwenden.")
     if not args.preview_dir and os.geteuid() == 0:
         parser.error("Bitte als normaler Benutzer ohne sudo starten; GUI und Webinterface teilen dieselbe Datenbank.")
 
@@ -179,6 +184,8 @@ def main():
     pygame.font.init()
     touch = None
     ip_button = None
+    setup_button = None
+    wifi_client = None
     volume_buttons = []
     audio = None
     store = None
@@ -197,6 +204,14 @@ def main():
         state = AppState()
         network_status = NetworkStatus(args.network_interface)
         controller = TouchController(touch, state)
+        wifi_client = WifiClient()
+        next_wifi_status = 0.0
+        if not args.no_setup_button:
+            try:
+                setup_button = HoldButton(args.setup_button)
+                print(f"WLAN setup button: BCM GPIO {args.setup_button}",flush=True)
+            except Exception:
+                print("WARNING: WLAN-Einrichtungstaster nicht verfügbar.",flush=True)
         if not args.no_ip_button:
             try:
                 ip_button = IPButton(args.ip_button)
@@ -212,7 +227,7 @@ def main():
                     print(f"Lautstärke {delta:+}%: BCM GPIO {pin}", flush=True)
                 except Exception as exc:
                     print(f"WARNING: Volume button GPIO {pin} unavailable: {exc}", flush=True)
-        print(f"MedClock V0.5: {args.device}, {touch.name}")
+        print(f"MedClock V0.6: {args.device}, {touch.name}")
         print("Experimental reminder prototype. Ctrl+C ends the program.")
         try:
             store = Store()
@@ -345,6 +360,30 @@ def main():
                     except (OSError, sqlite3.Error, ValueError) as exc:
                         state.storage_error = True
                         print(f"WARNING: Reminder storage unavailable: {exc}", flush=True)
+            if setup_button is not None:
+                while setup_button.consume_press():
+                    if state.open_wifi_confirmation():
+                        controller.pressed=None
+                        next_wifi_status=0
+            # WLAN work is performed by an optional, isolated broker and a
+            # client worker thread. Never wait for scans or pairing here.
+            while True:
+                wifi_result=wifi_client.receive()
+                if wifi_result is None:
+                    break
+                old_screen=state.screen
+                state.screen=state.wifi.receive(state.screen,*wifi_result)
+                if state.screen!=old_screen:
+                    controller.pressed=None
+            if state.wifi.pending is not None:
+                job=state.wifi.pending
+                if wifi_client.send(job["op"],**{k:v for k,v in job.items() if k!="op"}):
+                    state.wifi.pending=None
+                    job.clear()
+                    next_wifi_status=tick+1
+            elif state.screen.startswith("wifi_") and state.screen!="wifi_confirm" and tick>=next_wifi_status:
+                if wifi_client.send("status"):
+                    next_wifi_status=tick+1
             sound_key = state.sound_key(time.monotonic())
             if audio is not None:
                 audio.poll(sound_key, state.alarm_tone, state.volume)
@@ -373,7 +412,7 @@ def main():
                        state.next_label, state.missed_today, state.audio_failed, state.storage_error, state.volume, volume_feedback, state.history_mode, state.history_index,
                        state.history_pages, state.history_error, state.review_alarm, state.review_page,
                        state.calendar_start, state.calendar_status, state.calendar_error, state.selected_day,
-                       state.detail_group, state.detail_offset, state.wifi_level, state.internet, state.today)
+                       state.detail_group, state.detail_offset, state.wifi_level, state.internet, state.today, state.wifi.revision)
             if current != previous:
                 surface = ui.draw(state, now, clock.confirmed, controller.pressed, ip_seconds, volume_feedback)
                 write_frame(fd, frame_bytes(surface, stride))
@@ -403,6 +442,12 @@ def main():
             network_status.close()
         if audio is not None:
             audio.stop()
+        if wifi_client is not None:
+            wifi_client.close()
+            if state.screen.startswith("wifi_"):
+                wifi_call("lock")
+        if setup_button is not None:
+            setup_button.close()
         if ip_button is not None:
             ip_button.close()
         for button, _delta in volume_buttons:

@@ -2,9 +2,9 @@
 
 Ein eigenständiger Medikamentenwecker mit Raspberry Pi Zero W, 2,8″ Adafruit PiTFT-Touchscreen und WLAN-basierter Zeitsynchronisation (NTP).
 
-**Projektstatus:** V0.5.1 (Monitor) – passwortgeschütztes, nur lesendes Dashboard, Tagesübersicht, Monatskalender und Monitor-Ereignisprotokoll. Der Pi bleibt auf V0.5. Insgesamt 34 automatisierte Tests bestanden. Hardware-Watchdog bleibt deaktiviert.
+**Projektstatus:** V0.6 – gespeicherte WLAN-Profile über NetworkManager, automatische Wiederverbindung, lokale Webverwaltung und TFT-Einrichtungsmodus. Der VPS-Monitor bleibt V0.5.1. Hardware-Watchdog bleibt deaktiviert. WLAN-Hardware- und WPS-Test auf dem Pi ausstehend.
 
-**Aktuelle Installation:** siehe [V0.4 – Betriebssicherheit](#v04--betriebssicherheit). **Update bei bereits eingerichteten Diensten:** siehe V0.4.5. Optional: [Monitor einrichten und Dashboard aktivieren](monitor/README.md).
+**Aktuelle Installation:** siehe [V0.4 – Betriebssicherheit](#v04--betriebssicherheit). **Update bei bereits eingerichteten Diensten:** siehe [V0.6 – WLAN-Einrichtung](#v06--wlan-einrichtung). Optional: [Monitor einrichten und Dashboard aktivieren](monitor/README.md).
 
 ## Ziel
 
@@ -351,6 +351,49 @@ sudo systemctl restart medclock medclock-web
 
 Kein Neustart nötig; keine Änderung am Hardware-Watchdog. 20 automatisierte Tests, inklusive Tagesablauf, Mitternacht mit Schlummerfunktion, Gruppierung, Kalenderfarben, Navigation und Signalauswertung; die tatsächliche Darstellung und Netzwerkprüfung müssen auf dem Gerät getestet werden. Das Jinja-Webtemplate wurde mit Beispieldaten gerendert, der Flask-/Waitress-End-to-End-Test steht noch aus.
 
+## V0.6 – WLAN-Einrichtung
+
+NetworkManager verwaltet die WLAN-Zugangsdaten dauerhaft in seinen systemeigenen, root-geschützten Profilen. Bestehende WLAN-Profile werden übernommen, nicht umgeschrieben. Profile mit aktivierter Auto-Verbindung können bei fehlender Verbindung automatisch wiederverwendet werden. Unter mehreren gleichzeitig verfügbaren Profilen entscheidet die höhere Priorität; eine bereits funktionierende Verbindung wird nicht allein wegen eines höher priorisierten WLANs getrennt. Prioritäten: Bevorzugt +100, Normal 0, Reserve −100.
+
+### Installation auf einem bereits eingerichteten Pi
+
+```bash
+cd ~/medclock
+git pull --ff-only
+sudo apt install -y python3-dbus
+python3 -m unittest -v test_wifi test_medclock test_monitor test_dashboard
+bash install-wifi.sh
+```
+
+Der Installer richtet einen **lokalen Unix-Socket** und einen separat isolierten, root-eigenen NetworkManager-Dienst ein. Er öffnet keinen neuen Netzwerkport. Die GUI, das Webinterface und der Monitor laufen weiterhin als normaler Benutzer. Der Dienst berührt weder die SQLite-Erinnerungsdatenbank noch den Hardware-Watchdog. Kein VPS-Update nötig. Die bestehenden WLAN-Profile bleiben erhalten; die Installation selbst wechselt nicht das Netzwerk.
+
+### TFT
+
+- Taster 4 (Standard: BCM GPIO 18, 3 Sekunden halten), danach am TFT ausdrücklich **Freigeben** antippen. Alternativ Menü → WLAN einrichten → Freigeben am Gerät. GPIO 18 kann je nach PiTFT-Backlight-Konfiguration belegt sein; die alternative Menüfunktion bleibt dann verfügbar. Tatsächliche Tasterbelegung vor Ort verifizieren; CLI-Option `--setup-button BCM_NUMMER`.
+- **WLAN suchen** → Netzwerk auswählen. Bei einem neuen geschützten WLAN Passwort mit Bildschirmtastatur eingeben; bei einem gespeicherten Profil auswählen und verbinden.
+- Tastatur: Klein-/Grossbuchstaben, Zahlen, ASCII-Sonderzeichen und Leerzeichen; Nicht-ASCII-Passwörter gegebenenfalls im lokalen Webinterface eingeben. Passwort ist standardmässig verdeckt; optional kurzfristig anzeigen. Nach Verlassen/Alarm wird die Eingabe verworfen.
+- Optionales WPS-PBC für ein konkret ausgewähltes WPA2-WLAN, das die WPS-PBC-Fähigkeit meldet. Am Router WPS starten, am TFT bestätigen. **Experimentell:** abhängig von Router, NetworkManager und wpa_supplicant; der Pi muss die wiederverwendbaren Zugangsdaten speichern können. Nach maximal etwa 100 Sekunden kann der Versuch fehlschlagen; dann Passwort verwenden. Kein WPS-PIN und kein automatischer Verbindungsversuch mit beliebigen unbekannten Netzen.
+- Der Einrichtungsmodus ist maximal fünf Minuten freigegeben. Beenden oder ein echter Alarm schliesst die Freigabe; ein bereits gestarteter Netzwerkvorgang kann im Hintergrund zu Ende laufen. Alarme haben weiterhin Vorrang.
+- Beim expliziten WLAN-Wechsel versucht NetworkManager bei Fehlschlag mittels Checkpoint die bisherige Verbindung wiederherzustellen. Bei erfolgreichem Wechsel kann sich die IP ändern: Taster 3 zeigt die neue Adresse. Webdienst bindet sich automatisch an die neue WLAN-IP.
+
+### Im lokalen Webinterface
+
+Oben **WLAN** wählen (`http://<Pi-IP>:8080/wlan`). Gespeicherte Profile werden mit Verbindungsstatus, Priorität und automatischer Verbindung angezeigt.
+
+Nach Freigabe am TFT: WLAN suchen, WPA2-/WPA3-Personal-Profil hinzufügen (auch versteckte SSID), Passwort ändern, automatische Verbindung an-/abschalten, Priorität wählen, manuell verbinden und unbenutzte Profile entfernen. Das aktuell aktive Profil lässt sich nicht löschen. Ein neuer Eintrag wird standardmässig gespeichert, ohne die aktuelle Verbindung zu wechseln; optional direkt verbinden. WPA3 hängt vom Pi und Access Point ab. Keine offenen, Enterprise- oder WEP-Netze neu einrichten.
+
+Das Webinterface bleibt wie vereinbart ohne Login, nur im lokalen WLAN und mit CSRF-Schutz. Änderungen am WLAN sind **zusätzlich** an die physische, zeitlich begrenzte Freigabe gebunden. Während der Freigabe dürfen Geräte im vertrauenswürdigen lokalen Subnetz Änderungen vornehmen. WLAN-Passwort-Eingabe am Webinterface erfolgt über lokales HTTP, also nicht anwendungsseitig verschlüsselt; für sensible Zugangsdaten die TFT-Tastatur verwenden. Gespeicherte Passwörter werden nie im Web angezeigt, nicht in die MedClock-Datenbank gespeichert, nicht geloggt und nicht zum VPS übertragen.
+
+### Test
+
+1. Das aktuelle WLAN unverändert lassen und prüfen, ob es im Webinterface als aktiv und gespeichert erscheint.
+2. Mit langem Tasterdruck (oder Menü) plus TFT-Bestätigung freigeben. WLAN-Suche prüfen. Die Freigabe danach beenden.
+3. Ein zweites verfügbares Test-WLAN speichern, ohne sofort zu wechseln. Danach bewusst verbinden (dabei kann SSH beendet werden), IP am Gerät anzeigen und lokales Webinterface öffnen.
+4. Eine falsche Testverbindung prüfen: laufende Erinnerungen dürfen nicht blockieren; die vorherige Verbindung soll wiederhergestellt werden. Das aktive Profil darf nicht gelöscht werden.
+5. Test-WLAN ausschalten, automatische Rückkehr zu einem erreichbaren gespeicherten Profil prüfen. Bestehende WLANs nicht löschen, bis der Test abgeschlossen ist.
+
+Automatische Tests Abdeckungen: JSON-Eingaben, zeitliche Freigabe, Zugangsdaten nicht im Status, blockierende WLAN-Aktionen ausgelagert, Checkpoint-Rollback-Logik, Bildschirmtastatur, Alarmvorrang, bestehende Erinnerungs-/Monitorfunktionen. Unix-Socket- und Flask-Integrationstest bei verfügbarer Laufzeit; echte D-Bus-, GPIO-, WLAN-, WPS- und TFT-Darstellungstests am Pi durchführen.
+
 ## V0.5 – Optionaler MedClock Monitor
 
 Ein unabhängiger Dienst auf dem Infomaniak VPS empfängt authentifizierte HTTPS-Keepalives und Gruppenstatus. Ein separater Worker prüft den Gerätezustand, fehlende Bestätigungen und Entwarnungen und kann sie via Pushover ans iPhone melden. Keine ausgehenden Medikamentennamen und keine Fernsteuerung. Erinnerungen funktionieren ohne Monitor wie bisher. Einrichten: [Monitor-README](monitor/README.md). Backup und WLAN-Einrichtungsmodus bleiben separat geplant.
@@ -471,7 +514,7 @@ Der Webserver ist weiterhin über Taster 3 (IP-Adresse, Port 8080) erreichbar. O
 | Betriebssystem | Hardware-Watchdog separat zu prüfen; nicht automatisch installiert oder aktiviert |
 | USB-Audio | Blockierte Wiedergabe wird nach fünf Sekunden beendet und beim nächsten Impuls erneut versucht; Fehleranzeige am Alarm |
 
-Fehlendes WLAN oder fehlende NTP-Bestätigung sind erwartete Zustände und werden **nicht** mit einem Reboot bestraft. Die GUI zeigt einen Zeit-/Speicherfehler an; der Web-Supervisor wartet auf eine nutzbare Adresse. Ein lokaler HTTP-Status unter `/healthz` meldet ausschliesslich `ok` oder einen Fehler und unterliegt derselben LAN-Zugriffsbeschränkung. Externe Statusmeldungen sind erst für V0.6 geplant.
+Fehlendes WLAN oder fehlende NTP-Bestätigung sind erwartete Zustände und werden **nicht** mit einem Reboot bestraft. Die GUI zeigt einen Zeit-/Speicherfehler an; der Web-Supervisor wartet auf eine nutzbare Adresse. Ein lokaler HTTP-Status unter `/healthz` meldet ausschliesslich `ok` oder einen Fehler und unterliegt derselben LAN-Zugriffsbeschränkung. Externe Statusmeldungen wurden später mit V0.5 ergänzt.
 
 ### Stromausfall und Wiederherstellung
 
@@ -514,8 +557,8 @@ V0.4 wurde mit zehn automatisierten Tests, Python-Syntaxprüfung, Bash-Syntaxpr�
 ### Roadmap (aktuell)
 
 - **V0.4** Betriebssicherheit und lokale Watchdogs.
-- **V0.5** WLAN-Einrichtung (Taster 4 mindestens 3 Sekunden, dann explizite Touch-Bestätigung), WPS bei Unterstützung, manuelle Bildschirmtastatur, temporär geschützter Hotspot und mDNS.
-- **V0.6** MedClock Monitor auf Infomaniak: ausgehender authentifizierter HTTPS-Keepalive, erwartete Erinnerungen und Empfang von Bestätigungsereignissen, Benachrichtigung bei Ausfall. Keine Fernverwaltung.
+- **V0.5 / V0.5.1** MedClock Monitor auf Infomaniak: HTTPS-Keepalive, Bestätigungsereignisse, Push-Benachrichtigungen und passwortgeschütztes Nur-Lese-Dashboard.
+- **V0.6** WLAN-Einrichtung (Taster 4 und explizite Touch-Bestätigung), experimentelles WPS, manuelle Bildschirmtastatur und gespeicherte, im LAN verwaltbare WLAN-Profile. Kein Hotspot nötig für die manuelle TFT-Einrichtung.
 - **V0.7** Manuelles Backup/Restore, optional verschlüsselt auf Infomaniak.
 - **V1.0** Dauertest und Fehlersimulation. Keine Batterie, kein Nachtmodus.
 
@@ -662,7 +705,7 @@ Designziel: minimalistisch und besonders seniorenfreundlich. Eine klare, kontras
 - [ ] Anzeige verpasster Erinnerungen
 - [x] Reiner Netzbetrieb, Display dauerhaft an (kein Nachtmodus)
 - [x] Autostart und automatischer Neustart über systemd implementiert (V0.4; Pi-Test offen)
-- [ ] WLAN-Konfiguration, optionales WPS-Pairing und NTP-Synchronisationsstatus
+- [x] WLAN-Profile und TFT-/Web-Konfiguration implementiert (V0.6); echtes WPS und Netzwerkwechsel testen
 
 Erfasste Bestätigungen sind Benutzerangaben und kein Nachweis der tatsächlichen Medikamenteneinnahme.
 
@@ -693,6 +736,8 @@ Erfasste Bestätigungen sind Benutzerangaben und kein Nachweis der tatsächliche
 - [ ] V0.4: Neustart- und Software-Watchdog-Fehlersimulation auf dem Pi; Hardware-Watchdog separat prüfen
 - [x] V0.4.2: Verlauf und hörbare Lautstärke-Rückmeldung implementiert, 13 automatisierte Tests bestanden
 - [ ] Neustart, Stromausfall, verpasste Alarme und Zeitumstellungen testen
+- [x] V0.5 / V0.5.1: VPS-Monitor, Dashboard und Push-Keepalive vom Anwender bestätigt
+- [x] V0.6: WLAN-Profilverwaltung und TFT-Einrichtungsmodus implementiert
 - [ ] WLAN-Wiederverbindung und Verhalten bei Internet-Ausfall verifizieren
 - [ ] Optional Read-only-Root-Dateisystem mit separatem beschreibbarem Datenbereich evaluieren
 - [ ] Gehäuse entwerfen und drucken

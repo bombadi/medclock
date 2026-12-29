@@ -1,0 +1,11 @@
+[Unit]
+Description=MedClock WLAN – lokaler Verwaltungs-Socket
+
+[Socket]
+ListenStream=/run/medclock-wifi.sock
+SocketUser=@USER@
+SocketMode=0600
+RemoveOnStop=yes
+
+[Install]
+WantedBy=sockets.target

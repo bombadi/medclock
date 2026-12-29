@@ -3,6 +3,7 @@
 from display_test import HEIGHT, WIDTH, MASKS, pygame
 from datetime import date as CalendarDate, timedelta
 import math
+import textwrap
 from medclock_calendar import STATUS_LABELS
 
 BG = (13, 22, 33)
@@ -120,7 +121,7 @@ class MedClockUI:
                 self.text(surface, "eingerichtet", (160, 159), 23, SECONDARY)
 
         elif state.screen == "menu":
-            self.text(surface, f"Lautstärke {state.volume} %" if volume_feedback else "Menü", (160, 23), 31 if volume_feedback else 40)
+            self.text(surface, f"Lautstärke {state.volume} %" if volume_feedback else "Menü", (160, 19), 27 if volume_feedback else 36)
 
         elif state.screen == "volume":
             self.text(surface, "Tonfehler – USB prüfen" if state.audio_failed else "Lautstärke",
@@ -210,6 +211,47 @@ class MedClockUI:
                 self.text(surface, "WLAN-Verbindung prüfen", (160, 143), 23, SECONDARY)
             self.text(surface, f"Zurück in {ip_seconds} s", (160, 186), 27)
             self.text(surface, "oder Taster erneut drücken", (160, 214), 20, SECONDARY)
+
+        elif state.screen.startswith("wifi_"):
+            flow=state.wifi
+            screen=state.screen
+            if screen=="wifi_confirm":
+                self.text(surface,"WLAN einrichten?",(160,24),36)
+                self.text(surface,"5 Minuten freigeben",(160,62),27,SECONDARY)
+                self.text(surface,"auch im lokalen Webinterface",(160,88),23,SECONDARY)
+            elif screen=="wifi_menu":
+                self.text(surface,"WLAN einrichten",(160,19),36)
+                seconds=flow.data.get("remaining",0)
+                self.text(surface,f"Web-Freigabe: {seconds//60}:{seconds%60:02d}",(160,165),20,SECONDARY)
+            elif screen in ("wifi_list","wifi_saved"):
+                self.text(surface,"WLAN auswählen" if screen=="wifi_list" else "Gespeicherte WLANs",(160,17),31)
+                if not flow.rows(screen):
+                    self.text(surface,"Keine Netzwerke gefunden",(160,90),27,SECONDARY)
+                    if flow.data.get("busy"):
+                        self.text(surface,"Wird aktualisiert …",(160,120),23,SECONDARY)
+            elif screen in ("wifi_choose","wifi_profile"):
+                self.text(surface,flow.selected.get("ssid","WLAN"),(160,25),36,ACCENT)
+                self.text(surface,"Verbindung einrichten" if screen=="wifi_choose" else "Gespeichertes WLAN",
+                          (160,54),23,SECONDARY)
+                if screen=="wifi_profile":
+                    self.text(surface,"Bereits verbunden" if flow.selected.get("active") else "Beim Wechsel ändert sich ggf. die IP.",
+                              (160,83),23,SECONDARY)
+            elif screen=="wifi_wps_confirm":
+                self.text(surface,"WPS-Pairing",(160,22),36)
+                self.text(surface,"WPS-Taster am Router drücken.",(160,58),27,SECONDARY)
+                self.text(surface,"Dann hier starten.",(160,86),27,SECONDARY)
+            elif screen=="wifi_password":
+                self.text(surface,flow.message if flow.error else flow.display_password() or "Passwort",(154,17),27,WARNING if flow.error else ACCENT,211)
+            elif screen=="wifi_busy":
+                self.text(surface,"Bitte warten",(160,34),40,ACCENT)
+                text="WPS kann bis zu 100 Sekunden dauern." if flow.wait_op=="wps" else "WLAN wird bearbeitet."
+                for i,line in enumerate(textwrap.wrap(text,34)):
+                    self.text(surface,line,(160,85+25*i),27,SECONDARY)
+                self.text(surface,"Erinnerungen bleiben aktiv.",(160,149),23,SECONDARY)
+            elif screen=="wifi_result":
+                self.text(surface,"WLAN-Status",(160,18),31,WARNING if flow.error else ACCENT)
+                for i,line in enumerate(textwrap.wrap(flow.message or "Vorgang abgeschlossen.",35)[:3]):
+                    self.text(surface,line,(160,42+23*i),23,WARNING if flow.error else TEXT)
 
         elif state.screen == "time_status":
             self.text(surface, f"Lautstärke: {state.volume} %" if volume_feedback else "Zeitstatus", (160, 26), 31 if volume_feedback else 40)

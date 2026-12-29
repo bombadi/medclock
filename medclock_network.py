@@ -49,6 +49,15 @@ class IPButton:
         self.button.close()
 
 
+class HoldButton(IPButton):
+    """One event after three seconds, never on an ordinary short press."""
+    def __init__(self,pin=18):
+        from gpiozero import Button
+        self.pending=SimpleQueue()
+        self.button=Button(pin,pull_up=True,bounce_time=0.08,hold_time=3,hold_repeat=False)
+        self.button.when_held=self.on_press
+
+
 def wlan_network(interface):
     r = subprocess.run(["ip", "-j", "-4", "address", "show", "dev", interface, "scope", "global"],
                        capture_output=True, text=True, check=True, timeout=2)

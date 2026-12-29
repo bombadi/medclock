@@ -13,6 +13,7 @@ from medclock_store import Store, ZONE
 from medclock_calendar import month_payload
 from medclock_time import current_time_confirmed
 from medclock_network import wlan_network
+from medclock_wifi import wifi_call, EMPTY
 from medclock_tones import TONE_OPTIONS, TONE_IDS, sound_path, MIN_VOLUME, MAX_VOLUME
 
 PAGE = """<!doctype html>
@@ -39,7 +40,7 @@ button,.button{font:inherit;font-weight:700;min-height:44px;border:0;border-radi
 .legend{display:flex;gap:10px;flex-wrap:wrap;font-size:.85rem;margin:14px 0 20px}.legend span{padding:5px 8px;border-radius:4px}.day-detail h3{margin:12px 0}.event{border-radius:8px;padding:12px;margin:8px 0;background:#edf1f4;display:grid;grid-template-columns:72px 1fr;gap:8px}.event strong{overflow-wrap:anywhere}
 @media(max-width:540px){.fields{grid-template-columns:1fr}.item{flex-wrap:wrap}.actions{width:100%;justify-content:flex-end}main{padding:16px 12px}section{padding:16px}}
 </style></head><body><main>
-<header><h1>MedClock</h1><span class="badge">Lokales WLAN</span></header>
+<header><h1>MedClock</h1><div class="actions"><a class="button secondary" href="{{ url_for('wifi_page') }}">WLAN</a><span class="badge">Lokales WLAN</span></div></header>
 {% if not time_ok %}<div class="warn">Uhrzeit noch nicht bestätigt. Warten Sie auf die Zeitsynchronisation.</div>{% endif %}
 {% for message in get_flashed_messages() %}<div class="warn">{{ message }}</div>{% endfor %}
 {% if removing %}
@@ -95,6 +96,80 @@ button,.button{font:inherit;font-weight:700;min-height:44px;border:0;border-radi
 </section></main><script src="{{ url_for(\'tone_script\') }}"></script></body></html>"""
 
 
+WIFI_PAGE = PAGE.split("</style></head>",1)[0] + """
+.profile{padding:18px 0;border-top:1px solid #e0e7eb}.profile:first-of-type{border:0;padding-top:0}
+.profile h3{margin:0;font-size:1.2rem;overflow-wrap:anywhere}.profile-top{display:flex;justify-content:space-between;align-items:start;gap:12px}
+.form-grid{display:grid;grid-template-columns:1fr 1fr;gap:12px}.net-name{overflow-wrap:anywhere}
+.online{color:#18664c;font-weight:700}.status-line{margin:8px 0}
+@media(max-width:540px){.form-grid{grid-template-columns:1fr}.profile-top{flex-wrap:wrap}}
+</style>{% if wifi.busy %}<meta http-equiv="refresh" content="3">{% endif %}</head><body><main>
+<header><h1>WLAN-Netzwerke</h1><a class="button secondary" href="{{ url_for('index') }}">Zur Uhrplanung</a></header>
+{% for message in get_flashed_messages() %}<div class="warn">{{ message }}</div>{% endfor %}
+{% if service_error %}<div class="warn">{{ service_error }}</div>{% endif %}
+{% if wifi.message %}<div class="{{ 'warn' if wifi.error else 'item' }}">{{ wifi.message }}</div>{% endif %}
+<section>
+<h2>Verbindung</h2>
+{% set active = wifi.profiles|selectattr('active')|list %}
+{% if active %}<p class="online net-name">{{ active[0].ssid }} · Verbunden</p>{% else %}<p>Kein verbundenes WLAN gemeldet.</p>{% endif %}
+{% if wifi.remaining > 0 %}<p>Einrichtungsmodus freigegeben · noch {{ (wifi.remaining + 59) // 60 }} Min.</p>
+{% else %}<p>Zum Ändern am MedClock Taster 4 drei Sekunden halten und <strong>Freigeben</strong> antippen. Die Freigabe gilt fünf Minuten.</p>{% endif %}
+{% if wifi.busy %}<p class="warn">WLAN-Vorgang läuft. Die Seite aktualisiert sich automatisch.</p>{% endif %}
+<div class="actions"><a class="button secondary" href="{{ url_for('wifi_page') }}">Aktualisieren</a>
+{% if wifi.remaining > 0 and not wifi.busy %}<form method="post" action="{{ url_for('wifi_action') }}"><input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="op" value="scan"><button>WLAN suchen</button></form>{% endif %}
+</div></section>
+{% if selected and wifi.remaining > 0 and not wifi.busy %}
+<section>
+{% if operation == 'password' %}
+<h2>Passwort ändern</h2><p class="net-name">{{ selected.ssid }}</p><p>Das neue Passwort wird ab der nächsten Verbindung verwendet. Das bisherige Passwort wird nicht angezeigt.</p>
+<form method="post" action="{{ url_for('wifi_action') }}"><input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="op" value="password"><input type="hidden" name="uuid" value="{{ selected.uuid }}">
+<label for="newpass">Neues WLAN-Passwort</label><input name="password" id="newpass" type="password" required maxlength="64" autocomplete="new-password">
+<p class="muted">Passwortübertragung im lokalen HTTP-Netz ist unverschlüsselt. Auf dem TFT können Sie stattdessen ein neues WLAN direkt einrichten.</p><button>Passwort speichern</button>
+{% elif operation == 'connect' %}
+<h2>WLAN wechseln?</h2><p class="net-name">{{ selected.ssid }}</p><p>Beim Wechsel wird die Verbindung zum Webinterface möglicherweise unterbrochen. Taster 3 zeigt danach die aktuelle IP-Adresse. Bei fehlgeschlagenem Wechsel wird eine Wiederherstellung versucht.</p>
+<form method="post" action="{{ url_for('wifi_action') }}"><input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="op" value="connect"><input type="hidden" name="uuid" value="{{ selected.uuid }}"><button>Jetzt verbinden</button>
+{% else %}
+<h2>WLAN entfernen?</h2><p class="net-name">{{ selected.ssid }}</p><p>Das WLAN-Profil samt gespeichertem Passwort wird gelöscht. Das aktuell verbundene Profil kann nicht entfernt werden.</p>
+<form method="post" action="{{ url_for('wifi_action') }}"><input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="op" value="delete"><input type="hidden" name="uuid" value="{{ selected.uuid }}"><button class="danger">Entfernen</button>
+{% endif %}
+<a class="button secondary" href="{{ url_for('wifi_page') }}">Abbrechen</a></form>
+</section>
+{% endif %}
+<section><h2>Gespeicherte WLANs</h2>
+{% for profile in wifi.profiles %}
+<div class="profile">
+<div class="profile-top"><div><h3>{{ profile.ssid or profile.name }}</h3><div class="muted">{{ profile.name }} · {{ 'Auto-Verbindung' if profile.auto else 'Nur manuell' }} · Priorität {{ profile.priority }}</div></div>
+<span class="badge">{{ 'Verbunden' if profile.active else 'Verfügbar' if profile.visible else 'Nicht in Reichweite' }}</span></div>
+{% if wifi.remaining > 0 and not wifi.busy %}
+<form method="post" action="{{ url_for('wifi_action') }}">
+<input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="op" value="settings"><input type="hidden" name="uuid" value="{{ profile.uuid }}">
+<div class="form-grid"><div><label for="p{{ loop.index }}">Priorität</label><select name="priority" id="p{{ loop.index }}">
+{% if profile.priority not in [100,0,-100] %}<option value="{{ profile.priority }}" selected>Aktuell ({{ profile.priority }})</option>{% endif %}
+{% for n,label in [(100,'Bevorzugt'),(0,'Normal'),(-100,'Reserve')] %}<option value="{{ n }}" {% if profile.priority==n %}selected{% endif %}>{{ label }} ({{ n }})</option>{% endfor %}</select></div>
+<label class="check"><input type="checkbox" name="auto" {% if profile.auto %}checked{% endif %}>Automatisch verbinden</label></div>
+<div class="actions" style="margin-top:12px"><button>Einstellungen speichern</button>
+{% if not profile.active %}<a class="button secondary" href="{{ url_for('wifi_page', connect=profile.uuid) }}">Verbinden</a><a class="button danger" href="{{ url_for('wifi_page', remove=profile.uuid) }}">Entfernen</a>{% endif %}
+{% if profile.mode in ['wpa-psk','sae'] %}<a class="button secondary" href="{{ url_for('wifi_page', password=profile.uuid) }}">Passwort ändern</a>{% endif %}</div>
+</form>{% endif %}
+</div>{% else %}<p class="muted">Noch keine WLAN-Profile gemeldet.</p>{% endfor %}
+<p class="muted">NetworkManager wählt bei fehlender Verbindung das verfügbare automatische Profil mit der höchsten Priorität. Eine funktionierende Verbindung wird nicht allein wegen eines höher priorisierten WLANs unterbrochen.</p></section>
+<section><h2>Verfügbare WLANs</h2>
+{% for net in wifi.networks %}<div class="item"><div class="details"><strong>{{ net.ssid }}</strong><div class="muted">{{ net.strength }} % · {{ 'Gespeichert' if net.saved else 'WPA2-Personal' if net.mode=='wpa-psk' else 'WPA3-Personal' if net.mode=='sae' else 'Nicht unterstützt' }}{% if net.wps %} · WPS am TFT möglich{% endif %}</div></div></div>
+{% else %}<p class="muted">Keine WLANs gefunden. Bei Bedarf nach Freigabe am TFT suchen.</p>{% endfor %}</section>
+{% if wifi.remaining > 0 and not wifi.busy %}
+<section><h2>WLAN hinzufügen</h2>
+<form method="post" action="{{ url_for('wifi_action') }}">
+<input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="op" value="add">
+<div class="form-grid"><div><label for="ssid">WLAN-Name</label><input name="ssid" id="ssid" required maxlength="32" list="wifi-ssids" autocomplete="off">
+<datalist id="wifi-ssids">{% for net in wifi.networks if not net.saved and net.mode != 'unsupported' %}<option value="{{ net.ssid }}">{% endfor %}</datalist></div>
+<div><label for="mode">Sicherheit</label><select name="mode" id="mode"><option value="wpa-psk">WPA2-Personal</option><option value="sae">WPA3-Personal (wenn unterstützt)</option></select></div></div>
+<label for="password" style="margin-top:12px">WLAN-Passwort</label><input name="password" id="password" type="password" maxlength="64" required autocomplete="new-password">
+<label class="check"><input type="checkbox" name="hidden">Verstecktes WLAN</label><label class="check"><input type="checkbox" name="connect">Direkt verbinden (IP kann wechseln)</label>
+<p class="muted">Ohne direkten Verbindungsversuch wird das Profil gespeichert und bei Bedarf automatisch verwendet. Die Zugangsdaten werden nicht angezeigt. Passworteingabe über lokales HTTP ist unverschlüsselt; alternativ direkt am TFT eingeben.</p>
+<button>WLAN speichern</button></form></section>
+{% endif %}
+</main></body></html>"""
+
+
 def create_app(store, address, network):
     app = Flask(__name__)
     app.secret_key = secrets.token_bytes(32)
@@ -146,6 +221,54 @@ def create_app(store, address, network):
                                       editing=next((r for r in rows if r["id"] == edit_id), None),
                                       removing=next((r for r in rows if r["id"] == remove_id), None),
                                       time_ok=current_time_confirmed(), cal=cal)
+
+    @app.get("/wlan")
+    def wifi_page():
+        if "csrf" not in session:
+            session["csrf"] = secrets.token_urlsafe(24)
+        wifi, service_error = wifi_call("status")
+        wifi = wifi or dict(EMPTY)
+        selected = None
+        operation = None
+        for param, action in (("connect","connect"),("password","password"),("remove","delete")):
+            identifier=request.args.get(param,"")
+            if identifier:
+                selected=next((p for p in wifi["profiles"] if p["uuid"]==identifier),None)
+                operation=action
+                break
+        if selected and (operation=="delete" and selected["active"] or
+                         operation=="password" and selected["mode"] not in ("wpa-psk","sae")):
+            selected=None
+        return render_template_string(WIFI_PAGE,csrf=session["csrf"],wifi=wifi,
+                                      service_error=service_error,selected=selected,operation=operation)
+
+    @app.post("/wlan")
+    def wifi_action():
+        # The root broker enforces the physical five-minute unlock for every
+        # mutation. Never expose its unlock/lock operations through HTTP.
+        op=request.form.get("op","")
+        try:
+            if op=="scan":
+                args={}
+            elif op=="add":
+                args={"ssid":request.form.get("ssid",""),"mode":request.form.get("mode",""),
+                      "password":request.form.get("password",""),"hidden":request.form.get("hidden")=="on",
+                      "connect":request.form.get("connect")=="on"}
+            elif op=="settings":
+                args={"uuid":request.form.get("uuid",""),"priority":int(request.form.get("priority","")),
+                      "auto":request.form.get("auto")=="on"}
+            elif op in ("connect","delete"):
+                args={"uuid":request.form.get("uuid","")}
+            elif op=="password":
+                args={"uuid":request.form.get("uuid",""),"password":request.form.get("password","")}
+            else:
+                abort(400)
+            state,error=wifi_call(op,**args)
+            if error:
+                flash(error)
+        except ValueError:
+            flash("Ungültige WLAN-Einstellung.")
+        return redirect(url_for("wifi_page"))
 
     @app.get("/sounds/<tone>.wav")
     def sound(tone):

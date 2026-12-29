@@ -1,10 +1,11 @@
 """Pure navigation and hit targets for MedClock V0.1 (UI prototype)."""
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from math import ceil
 from datetime import date, timedelta
 from medclock_calendar import DAY_LABELS, STATUS_LABELS, week_start
 from medclock_tones import DEFAULT_TONE, DEFAULT_VOLUME, VOLUME_STEP
+from medclock_wifi_ui import WifiFlow
 
 
 @dataclass(frozen=True)
@@ -28,9 +29,10 @@ class Button:
 BUTTONS = {
     "home": (Button("menu", "Menü", (12, 177, 296, 52), True),),
     "menu": (
-        Button("history_all", "Verlauf", (12, 49, 296, 52), True),
-        Button("volume", "Ton & Lautstärke", (12, 112, 296, 52)),
-        Button("home", "Zur Uhr", (12, 175, 296, 54)),
+        Button("history_all", "Verlauf", (12, 39, 296, 44), True),
+        Button("volume", "Ton & Lautstärke", (12, 88, 296, 44)),
+        Button("wifi_start", "WLAN einrichten", (12, 137, 296, 44)),
+        Button("home", "Zur Uhr", (12, 186, 296, 44)),
     ),
     "volume": (
         Button("volume_down", "Leiser −", (12, 67, 144, 49)),
@@ -96,8 +98,11 @@ class AppState:
     detail_offset: int = 0
     wifi_level: object = None
     internet: str = "unknown"
+    wifi: WifiFlow = field(default_factory=WifiFlow,repr=False)
 
     def buttons(self):
+        if self.screen.startswith("wifi_"):
+            return self.wifi.buttons(self.screen,Button)
         if self.screen == "home" and self.missed_today and not self.storage_error:
             subtitle = f"Nächste: {self.next_label}" if self.next_label else "Details anzeigen"
             return (Button("review_latest", f"Verpasst: {self.missed_today}", (12, 121, 296, 52),
@@ -235,6 +240,8 @@ class AppState:
         self.alarm = alarm
         if alarm is not None:
             if old_id != new_id or self.screen != "alarm":
+                if self.screen.startswith("wifi_"):
+                    self.wifi.cancel()
                 self.screen = "alarm"
                 self.alarm_page = 0
                 self.ip_until = 0
@@ -260,6 +267,11 @@ class AppState:
         # Never dispatch actions that are not visible on the current screen.
         if not any(button.action == action for button in self.buttons()):
             return False
+        if self.screen.startswith("wifi_"):
+            self.screen = self.wifi.activate(self.screen,action)
+            return True
+        if action == "wifi_start":
+            return self.open_wifi_confirmation()
         if action == "review_latest":
             self.review_return = self.screen
             self.review_request = 0
@@ -320,6 +332,14 @@ class AppState:
             self.screen = "result"
         else:
             self.screen = action
+        return True
+
+    def open_wifi_confirmation(self):
+        if self.screen not in ("home","menu","ip") or self.alarm is not None:
+            return False
+        self.wifi.begin()
+        self.ip_until=0
+        self.screen="wifi_confirm"
         return True
 
     def toggle_ip(self, now, address=""):
