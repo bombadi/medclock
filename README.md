@@ -10,7 +10,8 @@ MedClock soll sich wie ein dediziertes Embedded-Gerät verhalten: Strom anschlie
 
 - Betrieb ohne Desktop-Umgebung, Window Manager oder Browser
 - Automatische WLAN-Verbindung und Internet-Zeitsynchronisation nach dem Start; kein RTC-Modul
-- Lokale Konfiguration der Erinnerungszeiten am Touchscreen
+- Einfache Medikamentenplanung mit Namen und Erinnerungszeiten über ein intuitives Webinterface am Laptop im lokalen WLAN
+- Bedienung am Gerät auf Uhr, Erinnerung und Bestätigung konzentrieren; eine Hardwaretaste blendet temporär die WLAN-IP ein
 - Automatischer Start und Neustart der Applikation
 - Beibehalten der Einstellungen und des Einnahmeprotokolls nach einem Neustart
 
@@ -63,6 +64,7 @@ flowchart TD
 - USB-Audio über ALSA für akustische Erinnerungen; programmatische Alarmton-Steuerung noch zu implementieren
 - Systemzeit über NTP (systemd-timesyncd); WLAN über NetworkManager
 - Lokale Datenspeicherung (SQLite als Vorschlag)
+- Leichtgewichtiges lokales Webinterface (Flask als Vorschlag) für Medikamentennamen, Erinnerungszeiten und Geräteeinstellungen; Zugriffsschutz vor Freigabe implementieren
 - systemd für Autostart und automatischen Neustart
 
 CircuitPython/Blinka ist nicht erforderlich; entsprechende Bibliotheken können bei Bedarf ergänzt werden.
@@ -261,6 +263,23 @@ Optional können Vorschau-PNGs auf einem System mit Pygame erstellt werden:
 
 Python-Syntax, Navigationslogik, Touch-Flächengrössen und simulierte Touch-Release-/Abbruchereignisse wurden geprüft. Die neue Oberfläche ist noch auf dem Raspberry Pi zu verifizieren.
 
+### Hardwaretaste: WLAN-IP anzeigen
+
+Einer der vier PiTFT-Taster zeigt die aktuelle lokale IPv4-Adresse des MedClock an. Die Ansicht endet automatisch nach zehn Sekunden (monotone Zeitbasis) oder sofort nach erneutem Drücken des Tasters; in beiden Fällen wird die Uhr angezeigt. Ein Alarm- oder Bestätigungsbildschirm wird nicht durch die IP-Ansicht unterbrochen.
+
+Standardmässig wird BCM GPIO 22 verwendet (Eingang mit Pull-up und Entprellung). Die tatsächliche Tasterposition hängt von der PiTFT-Revision ab und muss auf dem Gerät bestätigt werden.
+
+```bash
+cd ~/medclock
+git pull
+sudo apt install -y python3-gpiozero python3-lgpio
+sudo /usr/bin/python3 medclock.py
+```
+
+Bei abweichender Tasterbelegung z.B. `sudo /usr/bin/python3 medclock.py --ip-button 23` ausführen. `--no-ip-button` deaktiviert die Hardwaretaste. Standardinterface für die IP-Abfrage ist `wlan0`, alternativ `--network-interface <interface>`.
+
+Die IP wird lokal ermittelt; bei fehlender WLAN-IP wird dies angezeigt. Der Webserver ist noch nicht implementiert. Programmsyntax, IP-Abfrage (simuliert), GPIO-Event-Verarbeitung, Zehn-Sekunden-Timer, manuelles Schliessen und Alarm-Priorität wurden geprüft; der physische Taster muss auf dem Pi bestätigt werden.
+
 ## Phase 2: WLAN und NTP (geplant)
 
 Das RTC-Modul entfällt aus Platzgründen. Der Raspberry Pi bleibt im WLAN und nutzt die Internet-Zeit.
@@ -303,13 +322,15 @@ Für den späteren Alarm sollte die Applikation das USB-Audiogerät über seine 
 | Uhr | Grosse Uhrzeit, Datum, nächste Erinnerung |
 | Aktiver Alarm | Erinnerung, „Eingenommen“, „Später erinnern“ |
 | Tagesübersicht | Geplante, bestätigte und verpasste Erinnerungen |
-| Einstellungen | Alarmzeit, Wochentage, Uhrzeit und weitere Geräteoptionen |
+| Einstellungen | Gerätestatus am Touchscreen; Medikamentennamen, Alarmzeiten und weitere Einstellungen hauptsächlich über das Webinterface |
 
 Designziel: minimalistisch und besonders seniorenfreundlich. Eine klare, kontrastreiche Oberfläche mit grossen Touch-Zielen, gut lesbaren Schriften, wenigen Aktionen pro Ansicht und 320 × 240 Pixel im Querformat. Die Hauptansicht zeigt eine sehr grosse Uhrzeit und nur einen Menü-Button. Bei Alarmen sind Beschriftungen wichtiger als Icons oder Farben allein.
 
 ### Funktionsumfang
 
-- [ ] Mehrere tägliche Erinnerungen und wählbare Wochentage
+- [ ] Mehrere tägliche Erinnerungen mit Medikamentennamen und wählbaren Wochentagen
+- [ ] Intuitives Webinterface am Laptop zur lokalen Konfiguration (LAN/WLAN)
+- [ ] Zugriffsschutz und sichere lokale Speicherung der Medikamentendaten
 - [ ] Akustische und visuelle Alarmierung
 - [ ] Bestätigung der Erinnerung per Touch
 - [ ] Schlummerfunktion und wiederholte Erinnerungen
@@ -336,14 +357,16 @@ Erfasste Bestätigungen sind Benutzerangaben und kein Nachweis der tatsächliche
 - [x] USB-Lautsprecher erkannt und Tontest erfolgreich
 - [ ] Integrierten akustischen Alarm testen
 - [x] V0.1 GUI-Prototyp mit Uhr, Menü, Testalarm und Zeitstatus implementieren
-- [ ] V0.1 GUI-Prototyp auf dem Pi verifizieren
+- [x] V0.1 GUI-Prototyp auf dem Pi verifiziert
+- [x] Temporäre IP-Ansicht per Hardwaretaste implementiert
+- [ ] Physische IP-Taste auf dem Pi verifizieren
 - [ ] Echte Alarmplanung, Signalton, Erinnerungsverwaltung und persistente Bestätigungen implementieren
 - [ ] Neustart, Stromausfall, verpasste Alarme und Zeitumstellungen testen
 - [ ] WLAN-Wiederverbindung und Verhalten bei Internet-Ausfall verifizieren
 - [ ] Optional Read-only-Root-Dateisystem mit separatem beschreibbarem Datenbereich evaluieren
 - [ ] Gehäuse entwerfen und drucken
 
-WLAN bleibt sowohl während der Entwicklung als auch im Betrieb aktiv. Ein Webinterface ist nicht Teil des MVP; die Konfiguration soll am Touchscreen erfolgen.
+WLAN bleibt sowohl während der Entwicklung als auch im Betrieb aktiv. Das Webinterface gehört jetzt zum MVP. Die Konfiguration soll vom Laptop im lokalen Netzwerk erfolgen, die alltägliche Bedienung am Gerät möglichst einfach bleiben. Zugriff von ausserhalb des Heimnetzes ist eine separate Entscheidung; den Webserver nicht direkt via Portweiterleitung im Internet exponieren.
 
 ## Zuverlässigkeit
 
