@@ -111,19 +111,17 @@ WIFI_PAGE = PAGE.split("</style></head>",1)[0] + """
 <h2>Verbindung</h2>
 {% set active = wifi.profiles|selectattr('active')|list %}
 {% if active %}<p class="online net-name">{{ active[0].ssid }} · Verbunden</p>{% else %}<p>Kein verbundenes WLAN gemeldet.</p>{% endif %}
-{% if wifi.remaining > 0 %}<p>Einrichtungsmodus freigegeben · noch {{ (wifi.remaining + 59) // 60 }} Min.</p>
-{% else %}<p>Zum Ändern am MedClock Taster 4 drei Sekunden halten und <strong>Freigeben</strong> antippen. Die Freigabe gilt fünf Minuten.</p>{% endif %}
 {% if wifi.busy %}<p class="warn">WLAN-Vorgang läuft. Die Seite aktualisiert sich automatisch.</p>{% endif %}
 <div class="actions"><a class="button secondary" href="{{ url_for('wifi_page') }}">Aktualisieren</a>
-{% if wifi.remaining > 0 and not wifi.busy %}<form method="post" action="{{ url_for('wifi_action') }}"><input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="op" value="scan"><button>WLAN suchen</button></form>{% endif %}
+{% if wifi.available and not wifi.busy %}<form method="post" action="{{ url_for('wifi_action') }}"><input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="op" value="scan"><button>WLAN suchen</button></form>{% endif %}
 </div></section>
-{% if selected and wifi.remaining > 0 and not wifi.busy %}
+{% if selected and wifi.available and not wifi.busy %}
 <section>
 {% if operation == 'password' %}
 <h2>Passwort ändern</h2><p class="net-name">{{ selected.ssid }}</p><p>Das neue Passwort wird ab der nächsten Verbindung verwendet. Das bisherige Passwort wird nicht angezeigt.</p>
 <form method="post" action="{{ url_for('wifi_action') }}"><input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="op" value="password"><input type="hidden" name="uuid" value="{{ selected.uuid }}">
 <label for="newpass">Neues WLAN-Passwort</label><input name="password" id="newpass" type="password" required maxlength="64" autocomplete="new-password">
-<p class="muted">Passwortübertragung im lokalen HTTP-Netz ist unverschlüsselt. Auf dem TFT können Sie stattdessen ein neues WLAN direkt einrichten.</p><button>Passwort speichern</button>
+<p class="muted">Passwortübertragung im lokalen HTTP-Netz ist unverschlüsselt. Alternativ lässt sich bei fehlender WLAN-Verbindung das Passwort am TFT eingeben.</p><button>Passwort speichern</button>
 {% elif operation == 'connect' %}
 <h2>WLAN wechseln?</h2><p class="net-name">{{ selected.ssid }}</p><p>Beim Wechsel wird die Verbindung zum Webinterface möglicherweise unterbrochen. Taster 3 zeigt danach die aktuelle IP-Adresse. Bei fehlgeschlagenem Wechsel wird eine Wiederherstellung versucht.</p>
 <form method="post" action="{{ url_for('wifi_action') }}"><input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="op" value="connect"><input type="hidden" name="uuid" value="{{ selected.uuid }}"><button>Jetzt verbinden</button>
@@ -139,7 +137,7 @@ WIFI_PAGE = PAGE.split("</style></head>",1)[0] + """
 <div class="profile">
 <div class="profile-top"><div><h3>{{ profile.ssid or profile.name }}</h3><div class="muted">{{ profile.name }} · {{ 'Auto-Verbindung' if profile.auto else 'Nur manuell' }} · Priorität {{ profile.priority }}</div></div>
 <span class="badge">{{ 'Verbunden' if profile.active else 'Verfügbar' if profile.visible else 'Nicht in Reichweite' }}</span></div>
-{% if wifi.remaining > 0 and not wifi.busy %}
+{% if wifi.available and not wifi.busy %}
 <form method="post" action="{{ url_for('wifi_action') }}">
 <input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="op" value="settings"><input type="hidden" name="uuid" value="{{ profile.uuid }}">
 <div class="form-grid"><div><label for="p{{ loop.index }}">Priorität</label><select name="priority" id="p{{ loop.index }}">
@@ -153,9 +151,9 @@ WIFI_PAGE = PAGE.split("</style></head>",1)[0] + """
 </div>{% else %}<p class="muted">Noch keine WLAN-Profile gemeldet.</p>{% endfor %}
 <p class="muted">NetworkManager wählt bei fehlender Verbindung das verfügbare automatische Profil mit der höchsten Priorität. Eine funktionierende Verbindung wird nicht allein wegen eines höher priorisierten WLANs unterbrochen.</p></section>
 <section><h2>Verfügbare WLANs</h2>
-{% for net in wifi.networks %}<div class="item"><div class="details"><strong>{{ net.ssid }}</strong><div class="muted">{{ net.strength }} % · {{ 'Gespeichert' if net.saved else 'WPA2-Personal' if net.mode=='wpa-psk' else 'WPA3-Personal' if net.mode=='sae' else 'Nicht unterstützt' }}{% if net.wps %} · WPS am TFT möglich{% endif %}</div></div></div>
-{% else %}<p class="muted">Keine WLANs gefunden. Bei Bedarf nach Freigabe am TFT suchen.</p>{% endfor %}</section>
-{% if wifi.remaining > 0 and not wifi.busy %}
+{% for net in wifi.networks %}<div class="item"><div class="details"><strong>{{ net.ssid }}</strong><div class="muted">{{ net.strength }} % · {{ 'Gespeichert' if net.saved else 'WPA2-Personal' if net.mode=='wpa-psk' else 'WPA3-Personal' if net.mode=='sae' else 'Nicht unterstützt' }}</div></div></div>
+{% else %}<p class="muted">Keine WLANs gefunden. Bei Bedarf erneut nach WLANs suchen.</p>{% endfor %}</section>
+{% if wifi.available and not wifi.busy %}
 <section><h2>WLAN hinzufügen</h2>
 <form method="post" action="{{ url_for('wifi_action') }}">
 <input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="op" value="add">
@@ -164,7 +162,7 @@ WIFI_PAGE = PAGE.split("</style></head>",1)[0] + """
 <div><label for="mode">Sicherheit</label><select name="mode" id="mode"><option value="wpa-psk">WPA2-Personal</option><option value="sae">WPA3-Personal (wenn unterstützt)</option></select></div></div>
 <label for="password" style="margin-top:12px">WLAN-Passwort</label><input name="password" id="password" type="password" maxlength="64" required autocomplete="new-password">
 <label class="check"><input type="checkbox" name="hidden">Verstecktes WLAN</label><label class="check"><input type="checkbox" name="connect">Direkt verbinden (IP kann wechseln)</label>
-<p class="muted">Ohne direkten Verbindungsversuch wird das Profil gespeichert und bei Bedarf automatisch verwendet. Die Zugangsdaten werden nicht angezeigt. Passworteingabe über lokales HTTP ist unverschlüsselt; alternativ direkt am TFT eingeben.</p>
+<p class="muted">Ohne direkten Verbindungsversuch wird das Profil gespeichert und bei Bedarf automatisch verwendet. Die Zugangsdaten werden nicht angezeigt. Passworteingabe über lokales HTTP ist unverschlüsselt; alternativ bei fehlender WLAN-Verbindung am TFT eingeben.</p>
 <button>WLAN speichern</button></form></section>
 {% endif %}
 </main></body></html>"""
@@ -244,8 +242,8 @@ def create_app(store, address, network):
 
     @app.post("/wlan")
     def wifi_action():
-        # The root broker enforces the physical five-minute unlock for every
-        # mutation. Never expose its unlock/lock operations through HTTP.
+        # LAN-only, CSRF-protected configuration. Expose only this explicit
+        # allowlist, not the offline recovery operations of the TFT.
         op=request.form.get("op","")
         try:
             if op=="scan":

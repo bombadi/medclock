@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""MedClock V0.6 — on-device reminder and alarm prototype."""
+"""MedClock V0.6.1 — on-device reminder and alarm prototype."""
 
 import argparse
 from datetime import datetime, date, timedelta
@@ -13,7 +13,7 @@ import time
 from display_test import framebuffer_stride, frame_bytes, write_frame, pygame
 from medclock_state import AppState
 from medclock_network import IPButton, HoldButton, local_ipv4, NetworkStatus
-from medclock_wifi import WifiClient, wifi_call
+from medclock_wifi import WifiClient
 from medclock_store import Store, data_dir, ZONE
 from medclock_audio import AlarmAudio
 from medclock_tones import VOLUME_STEP
@@ -227,7 +227,7 @@ def main():
                     print(f"Lautstärke {delta:+}%: BCM GPIO {pin}", flush=True)
                 except Exception as exc:
                     print(f"WARNING: Volume button GPIO {pin} unavailable: {exc}", flush=True)
-        print(f"MedClock V0.6: {args.device}, {touch.name}")
+        print(f"MedClock V0.6.1: {args.device}, {touch.name}")
         print("Experimental reminder prototype. Ctrl+C ends the program.")
         try:
             store = Store()
@@ -362,7 +362,7 @@ def main():
                         print(f"WARNING: Reminder storage unavailable: {exc}", flush=True)
             if setup_button is not None:
                 while setup_button.consume_press():
-                    if state.open_wifi_confirmation():
+                    if state.open_wifi_dialog():
                         controller.pressed=None
                         next_wifi_status=0
             # WLAN work is performed by an optional, isolated broker and a
@@ -375,13 +375,15 @@ def main():
                 state.screen=state.wifi.receive(state.screen,*wifi_result)
                 if state.screen!=old_screen:
                     controller.pressed=None
+            if state.close_wifi_when_connected():
+                controller.pressed=None
             if state.wifi.pending is not None:
                 job=state.wifi.pending
                 if wifi_client.send(job["op"],**{k:v for k,v in job.items() if k!="op"}):
                     state.wifi.pending=None
                     job.clear()
                     next_wifi_status=tick+1
-            elif state.screen.startswith("wifi_") and state.screen!="wifi_confirm" and tick>=next_wifi_status:
+            elif state.screen.startswith("wifi_") and tick>=next_wifi_status:
                 if wifi_client.send("status"):
                     next_wifi_status=tick+1
             sound_key = state.sound_key(time.monotonic())
@@ -444,8 +446,6 @@ def main():
             audio.stop()
         if wifi_client is not None:
             wifi_client.close()
-            if state.screen.startswith("wifi_"):
-                wifi_call("lock")
         if setup_button is not None:
             setup_button.close()
         if ip_button is not None:

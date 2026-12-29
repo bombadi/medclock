@@ -1,4 +1,4 @@
-"""Small-screen WLAN setup flow, independent of scheduling and GPIO."""
+"""Offline-only WLAN recovery: select a network, then enter its password."""
 import string
 from dataclasses import dataclass, field
 from medclock_wifi import EMPTY
@@ -31,16 +31,12 @@ class WifiFlow:
         self.revision+=1
 
     def begin(self):
-        self.password=""
-        self.reveal=False
-        self.selected={}
+        self.cancel()
+        self.data=dict(EMPTY)
         self.offset=0
         self.message=""
         self.error=False
-        self.wait_op=""
-        self.accepted=False
-        self.data=dict(EMPTY)
-        self.change()
+        return self.submit("offline_scan","wifi_list")
 
     def cancel(self):
         self.password=""
@@ -48,7 +44,7 @@ class WifiFlow:
         self.selected={}
         self.wait_op=""
         self.accepted=False
-        self.pending={"op":"lock"}
+        self.pending=None
         self.change()
 
     def submit(self,op,target,**args):
@@ -61,54 +57,32 @@ class WifiFlow:
         self.change()
         return "wifi_busy"
 
-    def rows(self,screen):
-        rows=self.data.get("networks",[]) if screen=="wifi_list" else self.data.get("profiles",[])
-        return rows[self.offset:self.offset+2]
+    def networks(self):
+        # Existing secured networks and supported new personal networks only.
+        return [r for r in self.data.get("networks",[]) if r.get("saved") or r.get("mode") in ("wpa-psk","sae")]
+
+    def rows(self,screen=None):
+        return self.networks()[self.offset:self.offset+2]
 
     def buttons(self,screen,B):
         def button(action,label,rect,primary=False,warning=False,subtitle=""):
             return B(action,label,rect,primary,warning,subtitle)
         bottom=(12,177,296,52)
-        if screen=="wifi_confirm":
-            return (button("wifi_unlock","Freigeben",(12,111,296,53),True),
-                    button("wifi_exit","Abbrechen",bottom))
-        if screen=="wifi_menu":
-            return (button("wifi_scan","WLAN suchen",(12,45,296,51),True),
-                    button("wifi_saved","Gespeicherte WLANs",(12,102,296,51)),
-                    button("wifi_exit","Beenden",bottom))
-        if screen in ("wifi_list","wifi_saved"):
-            rows=self.rows(screen)
+        if screen=="wifi_list":
             buttons=[]
-            for i,row in enumerate(rows):
-                if screen=="wifi_list":
-                    subtitle=("Gespeichert" if row.get("saved") else "WPA2/WPA3" if row.get("mode")!="unsupported" else "Nicht unterstützt")+f" · {row.get('strength',0)} %"
-                else:
-                    subtitle="Verbunden" if row.get("active") else "Automatisch" if row.get("auto") else "Manuell"
-                    if row.get("visible") and not row.get("active"):
-                        subtitle+=" · Verfügbar"
-                buttons.append(button("wifi_pick:"+(row["ssid"] if screen=="wifi_list" else row["uuid"]),row.get("ssid") or row.get("name") or "WLAN",
-                                      (12,36+66*i,296,60),bool(row.get("active")),subtitle=subtitle))
-            count=len(self.data.get("networks",[]) if screen=="wifi_list" else self.data.get("profiles",[]))
+            for i,row in enumerate(self.rows()):
+                subtitle=("Gespeichert · " if row.get("saved") else "")+f"{row.get('strength',0)} %"
+                buttons.append(button("wifi_pick:"+row["ssid"],row["ssid"],
+                                      (12,36+66*i,296,60),subtitle=subtitle))
             if self.offset>0:
-                buttons.append(button("wifi_prev","<",(12,177,76,52)))
-            buttons.append(button("wifi_menu","Zurück",(94,177,132,52),True))
-            if self.offset+2<count:
-                buttons.append(button("wifi_next",">",(232,177,76,52)))
+                buttons.append(button("wifi_prev","<",(7,177,48,52)))
+            buttons.append(button("wifi_scan","Suchen",(59,177,97,52)))
+            buttons.append(button("wifi_exit","Zur Uhr",(160,177,97,52),True))
+            if self.offset+2<len(self.networks()):
+                buttons.append(button("wifi_next",">",(261,177,52,52)))
             return tuple(buttons)
-        if screen=="wifi_choose":
-            out=[button("wifi_password","Passwort eingeben",(12,71,296,48),True)]
-            if self.selected.get("wps"):
-                out.append(button("wifi_wps","WPS am Router",(12,124,296,48)))
-            out.append(button("wifi_list","Zurück",bottom))
-            return tuple(out)
-        if screen=="wifi_profile":
-            return (button("wifi_connect","Verbinden",(12,109,296,54),True),
-                    button("wifi_menu","Zurück",bottom))
-        if screen=="wifi_wps_confirm":
-            return (button("wifi_wps_start","WPS starten",(12,111,296,53),True),
-                    button("wifi_choose","Zurück",bottom))
         if screen=="wifi_password":
-            buttons=[button("wifi_choose","<",(5,3,40,28)),
+            buttons=[button("wifi_list","<",(5,3,40,28)),
                      button("wifi_reveal","Aus" if self.reveal else "Zeig",(266,3,49,28))]
             keys=[("wifi_key:"+str(ord(c)),c) for c in KEYS[self.key_page]]
             keys += [("wifi_key:32","Leer"),("wifi_erase","<-")]
@@ -122,25 +96,34 @@ class WifiFlow:
         if screen=="wifi_busy":
             return (button("wifi_exit","Zur Uhr",bottom),)
         if screen=="wifi_result":
-            return (button("wifi_menu","Weitere WLANs",(12,115,296,50),True),
-                    button("wifi_exit","Zur Uhr",bottom))
+            if self.error:
+                return (button("wifi_list","WLAN auswählen",(12,115,296,50),True),
+                        button("wifi_exit","Zur Uhr",bottom))
+            return (button("wifi_exit","Zur Uhr",bottom,True),)
         return ()
+
+    def keyboard(self,notice=""):
+        self.password=""
+        self.key_page="lower"
+        self.reveal=False
+        self.error=bool(notice)
+        self.message=notice
+        self.change()
+        return "wifi_password"
 
     def activate(self,screen,action):
         self.change()
         if action=="wifi_exit":
             self.cancel()
             return "home"
-        if action=="wifi_unlock":
-            return self.submit("unlock","wifi_menu")
+        if action=="wifi_list":
+            self.password=""
+            self.reveal=False
+            self.error=False
+            return "wifi_list"
         if action=="wifi_scan":
             self.offset=0
-            return self.submit("scan","wifi_list")
-        if action=="wifi_saved":
-            self.offset=0
-            # A status snapshot is automatically refreshed; do not interfere
-            # with an in-flight job when opening the stored list.
-            return "wifi_saved"
+            return self.submit("offline_scan","wifi_list")
         if action=="wifi_prev":
             self.offset=max(0,self.offset-2)
             return screen
@@ -148,32 +131,20 @@ class WifiFlow:
             self.offset+=2
             return screen
         if action.startswith("wifi_pick:"):
-            rows=self.rows(screen)
-            key=action.split(":",1)[1]
-            field="ssid" if screen=="wifi_list" else "uuid"
-            row=next((r for r in rows if r[field]==key),None)
+            ssid=action.split(":",1)[1]
+            row=next((r for r in self.rows() if r["ssid"]==ssid),None)
             if row is None:
                 return screen
-            if screen=="wifi_saved" or row.get("saved"):
-                self.selected=dict(row if screen=="wifi_saved" else next(
-                    (p for p in self.data["profiles"] if p["ssid"]==row["ssid"]),{}))
-                if self.selected.get("uuid"):
-                    return "wifi_profile"
-                return screen
-            if row.get("mode")=="unsupported":
+            saved=next((p for p in self.data.get("profiles",[]) if p["ssid"]==ssid),None)
+            self.selected=dict(row)
+            if saved is not None:
+                self.selected.update(uuid=saved["uuid"],mode=saved["mode"])
+                return self.submit("offline_connect","wifi_result",uuid=saved["uuid"])
+            if row.get("mode") not in ("wpa-psk","sae"):
                 self.message="Nur gesicherte WPA2-/WPA3-Netze."
                 self.error=True
                 return "wifi_result"
-            self.selected=dict(row)
-            self.password=""
-            self.key_page="lower"
-            self.reveal=False
-            return "wifi_choose"
-        if action=="wifi_password":
-            self.password=""
-            self.key_page="lower"
-            self.reveal=False
-            return "wifi_password"
+            return self.keyboard()
         if action=="wifi_reveal":
             self.reveal=not self.reveal
             return screen
@@ -205,32 +176,20 @@ class WifiFlow:
                 return screen
             self.password=""
             self.reveal=False
-            return self.submit("add","wifi_result",ssid=self.selected["ssid"],mode=self.selected["mode"],
+            if self.selected.get("uuid"):
+                return self.submit("offline_password","wifi_result",uuid=self.selected["uuid"],password=password)
+            return self.submit("offline_add","wifi_result",ssid=self.selected["ssid"],mode=self.selected["mode"],
                                password=password,hidden=False,connect=True)
-        if action=="wifi_connect":
-            return self.submit("connect","wifi_result",uuid=self.selected["uuid"])
-        if action=="wifi_wps":
-            return "wifi_wps_confirm"
-        if action=="wifi_wps_start":
-            return self.submit("wps","wifi_result",ssid=self.selected["ssid"])
-        if screen=="wifi_password":
-            self.password=""
-            self.reveal=False
-        if action=="wifi_menu":
-            self.offset=0
-        return action
+        return screen
 
     def receive(self,screen,op,data,error):
-        # Keep Wi-Fi data out of the medication state and ignore late replies
-        # after an alarm interrupted the setup screen.
         if not screen.startswith("wifi_"):
             return screen
-        if data is not None:
-            if data!=self.data:
-                self.data=data
-                self.change()
+        if data is not None and data!=self.data:
+            self.data=data
+            self.change()
         if error:
-            if op==self.wait_op or (op=="status" and screen=="wifi_busy"):
+            if op==self.wait_op or (op=="status" and screen=="wifi_busy" and self.accepted):
                 self.message=error
                 self.error=True
                 self.wait_op=""
@@ -243,21 +202,19 @@ class WifiFlow:
             self.accepted=True
         if self.wait_op and self.accepted and data is not None and not data["busy"]:
             target=self.target
+            finished=self.wait_op
             self.message=data.get("message","")
             self.error=bool(data.get("error"))
             self.wait_op=""
             self.accepted=False
             self.change()
+            # If a stored personal profile failed, offer replacement password
+            # immediately instead of making the user remove the profile.
+            if self.error and finished in ("offline_connect","offline_password") and self.selected.get("mode") in ("wpa-psk","sae"):
+                return self.keyboard("Passwort erneut eingeben")
+            if self.error and finished=="offline_add":
+                return self.keyboard("Passwort erneut eingeben")
             return "wifi_result" if self.error else target
-        if self.wait_op=="unlock" and self.accepted and data is not None:
-            # Unlock is immediate even when the initial read-only refresh runs.
-            self.wait_op=""
-            self.accepted=False
-            self.change()
-            return "wifi_menu"
-        if screen not in ("wifi_confirm","wifi_busy","wifi_result") and data is not None and data["remaining"]<=0:
-            self.cancel()
-            return "home"
         return screen
 
     def display_password(self):

@@ -29,10 +29,9 @@ class Button:
 BUTTONS = {
     "home": (Button("menu", "Menü", (12, 177, 296, 52), True),),
     "menu": (
-        Button("history_all", "Verlauf", (12, 39, 296, 44), True),
-        Button("volume", "Ton & Lautstärke", (12, 88, 296, 44)),
-        Button("wifi_start", "WLAN einrichten", (12, 137, 296, 44)),
-        Button("home", "Zur Uhr", (12, 186, 296, 44)),
+        Button("history_all", "Verlauf", (12, 49, 296, 52), True),
+        Button("volume", "Ton & Lautstärke", (12, 112, 296, 52)),
+        Button("home", "Zur Uhr", (12, 175, 296, 54)),
     ),
     "volume": (
         Button("volume_down", "Leiser −", (12, 67, 144, 49)),
@@ -270,8 +269,6 @@ class AppState:
         if self.screen.startswith("wifi_"):
             self.screen = self.wifi.activate(self.screen,action)
             return True
-        if action == "wifi_start":
-            return self.open_wifi_confirmation()
         if action == "review_latest":
             self.review_return = self.screen
             self.review_request = 0
@@ -334,13 +331,20 @@ class AppState:
             self.screen = action
         return True
 
-    def open_wifi_confirmation(self):
-        if self.screen not in ("home","menu","ip") or self.alarm is not None:
+    def open_wifi_dialog(self):
+        """Only start local recovery when WLAN is known to be disconnected."""
+        if self.wifi_level != 0 or self.screen not in ("home","menu","ip") or self.alarm is not None:
             return False
-        self.wifi.begin()
+        self.screen=self.wifi.begin()
         self.ip_until=0
-        self.screen="wifi_confirm"
         return True
+
+    def close_wifi_when_connected(self):
+        if self.wifi_level in (1,2,3) and self.screen.startswith("wifi_") and self.screen!="wifi_busy":
+            self.wifi.cancel()
+            self.screen="home"
+            return True
+        return False
 
     def toggle_ip(self, now, address=""):
         """Show IP for ten seconds or return immediately to the clock.

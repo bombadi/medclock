@@ -32,7 +32,6 @@ AP = BUS + ".AccessPoint"
 PROPS = "org.freedesktop.DBus.Properties"
 WIFI_TYPE = "802-11-wireless"
 SEC = WIFI_TYPE + "-security"
-SESSION_SECONDS = 300
 MAX_REQUEST = 4096
 
 
@@ -72,7 +71,9 @@ def validate_request(data):
         raise WifiError("Ungültige WLAN-Anfrage.")
     op = data["op"]
     fields = {
-        "status": set(), "unlock": set(), "lock": set(), "refresh": set(), "scan": set(),
+        "status": set(), "refresh": set(), "scan": set(), "offline_scan": set(),
+        "offline_connect": {"uuid"}, "offline_add": {"ssid","password","mode","hidden","connect"},
+        "offline_password": {"uuid","password"},
         "connect": {"uuid"}, "delete": {"uuid"}, "settings": {"uuid","priority","auto"},
         "add": {"ssid","password","mode","hidden","connect"}, "wps": {"ssid"},
         "password": {"uuid","password"},
@@ -83,11 +84,13 @@ def validate_request(data):
         valid_uuid(data["uuid"])
     if "ssid" in data:
         validate_ssid(data["ssid"])
-    if op == "add":
+    if op in ("add","offline_add"):
         if data["mode"] not in ("wpa-psk","sae") or type(data["hidden"]) is not bool or type(data["connect"]) is not bool:
             raise WifiError("Nur gesicherte WPA2-/WPA3-Personal-Netze sind unterstützt.")
         validate_password(data["password"],data["mode"])
-    if op == "password":
+        if op=="offline_add" and not data["connect"]:
+            raise WifiError("Ungültige WLAN-Aktion.")
+    if op in ("password","offline_password"):
         if type(data["password"]) is not str or not 1 <= len(data["password"].encode("utf-8")) <= 64:
             raise WifiError("Ungültiges WLAN-Passwort.")
     if op == "settings":
@@ -246,6 +249,10 @@ class Backend:
         path=self.settings.AddConnection(settings,timeout=10)
         return id,str(path)
 
+    def ensure_offline(self):
+        if int(self.prop(self.device,DEVICE,"State"))==100:
+            raise WifiError("WLAN ist bereits verbunden.")
+
     def ipv4_ready(self):
         try:
             cfg=self.prop(self.device,DEVICE,"Ip4Config")
@@ -257,9 +264,11 @@ class Backend:
         except (self.d.DBusException,ValueError,KeyError):
             return False
 
-    def activate(self,path,ap_path="/",wait=35,wps=False):
+    def activate(self,path,ap_path="/",wait=35,wps=False,offline=False,on_ready=None):
         """Checkpoint before any disruptive switch, roll back on failure."""
         d=self.d
+        if offline:
+            self.ensure_offline()
         try:
             checkpoint=self.nm.CheckpointCreate(d.Array([d.ObjectPath(self.device)],signature="o"),d.UInt32(wait+20),d.UInt32(0),timeout=5)
         except self.d.DBusException:
@@ -285,6 +294,8 @@ class Backend:
                         if profile is None:
                             raise WifiError("WPS-Profil nicht verfügbar.")
                         self.modify(profile["uuid"],"802-11-wireless-security.wps-method","disabled")
+                    if on_ready is not None:
+                        on_ready()
                     self.nm.CheckpointDestroy(checkpoint,timeout=5)
                     accepted=True
                     return
@@ -301,23 +312,22 @@ class Backend:
                     # NM's independent checkpoint timer still attempts rollback.
                     pass
 
-    def connect(self,id):
+    def connect(self,id,offline=False):
         profile=self.profile(id)
         if profile["active"] and self.ipv4_ready():
             return "WLAN bereits verbunden."
-        self.activate(profile["path"])
+        self.activate(profile["path"],offline=offline)
         return "WLAN verbunden. Taster 3 zeigt die IP-Adresse."
 
-    def add(self,ssid,mode,password,hidden,connect):
+    def add(self,ssid,mode,password,hidden,connect,offline=False):
         id,path=self.create(ssid,mode,password,hidden,not connect)
         if not connect:
             return "WLAN gespeichert. Es wird bei Bedarf automatisch verwendet."
         try:
-            self.activate(path)
+            self.activate(path,offline=offline,on_ready=lambda:self.modify(id,"connection.autoconnect","yes"))
         except Exception:
             self.remove_failed(path)
             raise
-        self.modify(id,"connection.autoconnect","yes")
         return "WLAN verbunden und gespeichert."
 
     def remove_failed(self,path):
@@ -354,18 +364,58 @@ class Backend:
         connection.Update(config,timeout=8)
         return "Passwort gespeichert. Es gilt ab der nächsten Verbindung."
 
+    def repair_password(self,id,password):
+        self.ensure_offline()
+        row=self.profile(id)
+        if row["mode"] not in ("wpa-psk","sae"):
+            raise WifiError("Dieses WLAN kann nicht mit einem neuen Passwort eingerichtet werden.")
+        validate_password(password,row["mode"])
+        connection=self.interface(row["path"],CONNECTION)
+        old=connection.GetSettings(timeout=5)
+        try:
+            previous=connection.GetSecrets(SEC,timeout=5).get(SEC,{})
+        except self.d.DBusException:
+            previous={}
+        # Do not alter an existing known password permanently until IPv4
+        # connectivity succeeds. NM keeps the on-disk profile unchanged
+        # while the candidate settings are being tested in memory.
+        if not previous.get("psk"):
+            raise WifiError("Vorheriges Passwort nicht lesbar. Profil bleibt unverändert.")
+        old[SEC]["psk"]=previous["psk"]
+        new=self.d.Dictionary({k:self.d.Dictionary(dict(v),signature="sv") for k,v in old.items()},signature="sa{sv}")
+        new[SEC]["psk"]=self.d.String(password)
+        new[SEC]["psk-flags"]=self.d.UInt32(0)
+        new["connection"]["autoconnect"]=self.d.Boolean(False)
+        changed=False
+        try:
+            self.ensure_offline()
+            connection.UpdateUnsaved(new,timeout=8)
+            changed=True
+            def save_verified():
+                new["connection"]["autoconnect"]=self.d.Boolean(True)
+                connection.Update(new,timeout=8)
+            self.activate(row["path"],offline=True,on_ready=save_verified)
+        except Exception:
+            if changed:
+                try:
+                    connection.Update(old,timeout=8)
+                except self.d.DBusException:
+                    # Disk was untouched until the verified-save step.
+                    pass
+            raise
+        return "WLAN verbunden und gespeichert."
+
     def close(self):
         self.bus.close()
 
 
 class Broker:
-    """One asynchronous operation at a time; five-minute physical unlock."""
+    """One asynchronous operation at a time; trusted local socket only."""
     def __init__(self,factory=Backend,clock=time.monotonic):
         self.factory=factory
         self.clock=clock
         self.mutex=threading.Lock()
         self.jobs=queue.Queue(maxsize=1)
-        self.until=0
         self.updated=-100
         self.busy=""
         self.result=""
@@ -378,8 +428,7 @@ class Broker:
 
     def describe(self):
         return self.data | {"available":self.available,"busy":self.busy,"message":self.result,
-                            "error":self.error,"remaining":max(0,int(self.until-self.clock())),
-                            "revision":self.revision}
+                            "error":self.error,"revision":self.revision}
 
     def enqueue(self,data):
         self.busy=data["op"]
@@ -393,19 +442,6 @@ class Broker:
                 if not self.busy and self.clock()-self.updated>8:
                     self.enqueue({"op":"refresh"})
                 return self.describe()
-            if op=="unlock":
-                self.until=self.clock()+SESSION_SECONDS
-                if not self.busy:
-                    self.result=""
-                    self.error=False
-                self.revision+=1
-                return self.describe()
-            if op=="lock":
-                self.until=0
-                self.revision+=1
-                return self.describe()
-            if op not in ("refresh",) and self.until<=self.clock():
-                raise WifiError("WLAN-Einrichtung am TFT freigeben (Taster 4).")
             if self.busy:
                 raise WifiError("WLAN-Vorgang läuft bereits. Bitte warten.")
             self.error=False
@@ -425,16 +461,21 @@ class Broker:
                 backend=self.factory()
                 available=True
                 op=job["op"]
+                offline=op.startswith("offline_")
+                if offline:
+                    backend.ensure_offline()
+                    op=op.removeprefix("offline_")
                 if op=="scan":
                     message=backend.scan()
                 elif op=="add":
-                    message=backend.add(job["ssid"],job["mode"],job["password"],job["hidden"],job["connect"])
+                    args=(job["ssid"],job["mode"],job["password"],job["hidden"],job["connect"])
+                    message=backend.add(*args,offline=True) if offline else backend.add(*args)
                 elif op=="wps":
                     message=backend.wps(job["ssid"])
                 elif op=="password":
-                    message=backend.password(job["uuid"],job["password"])
+                    message=backend.repair_password(job["uuid"],job["password"]) if offline else backend.password(job["uuid"],job["password"])
                 elif op=="connect":
-                    message=backend.connect(job["uuid"])
+                    message=backend.connect(job["uuid"],offline=True) if offline else backend.connect(job["uuid"])
                 elif op=="settings":
                     message=backend.set_settings(job["uuid"],job["priority"],job["auto"])
                 elif op=="delete":

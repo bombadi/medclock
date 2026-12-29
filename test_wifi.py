@@ -1,4 +1,4 @@
-"""WLAN broker, read-only/physical gating, failure rollback, and UI tests."""
+"""WLAN broker, offline-only TFT recovery, failure rollback, and UI tests."""
 import importlib.util
 import os
 import tempfile
@@ -21,12 +21,16 @@ PASS="A private WiFi password!"
 class FakeBackend:
     def __init__(self):
         self.calls=[]
+        self.connected=False
         self.result={"profiles":[],"networks":[]}
     def snapshot(self):
         return self.result
     def close(self):
         pass
-    def add(self,*args):
+    def ensure_offline(self):
+        if self.connected:
+            raise WifiError('WLAN ist bereits verbunden.')
+    def add(self,*args,**kwargs):
         self.calls.append(("add",args[0],args[4]))
         self.result={"profiles":[{"uuid":ID,"ssid":args[0],"auto":True,"active":False,"priority":0}],"networks":[]}
         return "Gespeichert"
@@ -65,26 +69,39 @@ class WifiTests(unittest.TestCase):
         with self.assertRaises(WifiError):
             validate_request({"op":"delete","uuid":"../../evil"})
 
-    def test_physical_gate_expires_and_no_secrets_in_status(self):
-        now=[20]
+    def test_direct_web_edits_offline_guard_and_no_secrets(self):
         backend=FakeBackend()
-        broker=Broker(lambda:backend,lambda:now[0])
+        broker=Broker(lambda:backend)
         args={"op":"add","ssid":"Home","password":PASS,"mode":"wpa-psk","hidden":False,"connect":False}
-        with self.assertRaises(WifiError):
-            broker.handle(args.copy())
-        broker.handle({"op":"unlock"})
         broker.handle(args.copy())
         result=idle(broker)
         self.assertEqual(result["profiles"][0]["ssid"],"Home")
         self.assertNotIn(PASS,str(result))
         self.assertEqual(backend.calls,[("add","Home",False)])
-        now[0]=321
+        backend.connected=True
+        broker.handle({"op":"offline_scan"})
+        self.assertTrue(idle(broker)["error"])
+        self.assertEqual(len(backend.calls),1)
+        broker.handle(args|{"op":"offline_add","ssid":"Other","connect":True})
+        self.assertTrue(idle(broker)["error"])
+        self.assertEqual(len(backend.calls),1)
+        broker.handle({"op":"settings","uuid":ID,"priority":100,"auto":True})
+        self.assertFalse(idle(broker)["error"])
+        backend.connected=False
+        broker.handle({"op":"offline_scan"})
+        self.assertFalse(idle(broker)["error"])
+        self.assertEqual(backend.calls[-1],("scan",))
         with self.assertRaises(WifiError):
-            broker.handle({"op":"settings","uuid":ID,"priority":100,"auto":True})
-        broker.handle({"op":"unlock"})
-        broker.handle({"op":"lock"})
+            broker.handle({"op":"unlock"})
+
+    def test_device_guard_checks_nm_state(self):
+        b=object.__new__(Backend)
+        b.device="/dev"
+        b.prop=lambda *args:100
         with self.assertRaises(WifiError):
-            broker.handle({"op":"scan"})
+            b.ensure_offline()
+        b.prop=lambda *args:30
+        b.ensure_offline()
 
     def test_no_parallel_actions(self):
         gate=threading.Event()
@@ -94,17 +111,15 @@ class WifiTests(unittest.TestCase):
             return "Gescannt"
         backend.scan=blocked_scan
         broker=Broker(lambda:backend)
-        broker.handle({"op":"unlock"})
         broker.handle({"op":"scan"})
         try:
             with self.assertRaises(WifiError):
                 broker.handle({"op":"delete","uuid":ID})
             self.assertEqual(broker.handle({"op":"status"})["busy"],"scan")
-            broker.handle({"op":"lock"})
         finally:
             gate.set()
         idle(broker)
-        self.assertEqual(broker.describe()["remaining"],0)
+        self.assertEqual(broker.describe()["busy"],"")
 
     def test_local_socket_protocol(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -122,9 +137,9 @@ class WifiTests(unittest.TestCase):
                     result,error=wifi_call("status")
                     self.assertEqual(error,"")
                     self.assertIsNotNone(result)
-                    result,error=wifi_call("delete",uuid=ID)
+                    result,error=wifi_call("unlock")
                     self.assertIsNone(result)
-                    self.assertIn("freigeben",error)
+                    self.assertIn("Ungültige",error)
             finally:
                 server.shutdown()
                 server.server_close()
@@ -246,38 +261,89 @@ class WifiTests(unittest.TestCase):
         ui.button=MagicMock()
         state=AppState()
         state.wifi.selected={"ssid":"Home","mode":"wpa-psk","wps":True}
-        state.wifi.data=dict(EMPTY)|{"remaining":300,"networks":[{"ssid":"Home","mode":"wpa-psk","wps":True,"strength":90}]}
-        for screen in ("wifi_confirm","wifi_menu","wifi_list","wifi_saved","wifi_choose","wifi_profile","wifi_password","wifi_wps_confirm","wifi_busy","wifi_result"):
+        state.wifi.data=dict(EMPTY)|{"networks":[{"ssid":"Home","mode":"wpa-psk","wps":True,"strength":90}]}
+        for screen in ("wifi_list","wifi_password","wifi_busy","wifi_result"):
             state.screen=screen
             ui.draw(state,datetime(2026,12,29,tzinfo=ZONE),True)
         self.assertTrue(ui.button.called)
 
-    def test_tft_confirm_keyboard_and_real_alarm_priority(self):
+    def test_tft_offline_keyboard_and_real_alarm_priority(self):
         state=AppState()
-        self.assertTrue(state.open_wifi_confirmation())
-        self.assertEqual(state.screen,"wifi_confirm")
-        self.assertIsNone(state.wifi.pending)
-        self.assertTrue(state.activate("wifi_unlock"))
-        self.assertEqual(state.wifi.pending["op"],"unlock")
+        self.assertFalse(state.open_wifi_dialog())  # WLAN state unknown
+        state.wifi_level=2
+        state.internet="none"
+        self.assertFalse(state.open_wifi_dialog())  # internet loss alone is not enough
+        state.wifi_level=0
+        self.assertTrue(state.open_wifi_dialog())
+        self.assertEqual(state.screen,"wifi_busy")
+        self.assertEqual(state.wifi.pending["op"],"offline_scan")
         state.wifi.pending=None
-        data=dict(EMPTY)|{"remaining":300,"available":True}
-        state.screen=state.wifi.receive(state.screen,"unlock",data,"")
-        self.assertEqual(state.screen,"wifi_menu")
-        state.screen="wifi_list"
-        state.wifi.data=data|{"networks":[{"ssid":"Swisscom","strength":85,"mode":"wpa-psk","wps":True}]}
+        data=dict(EMPTY)|{"available":True,"networks":[{"ssid":"Swisscom","strength":85,"mode":"wpa-psk","wps":True}]}
+        state.screen=state.wifi.receive(state.screen,"offline_scan",data,"")
+        self.assertEqual(state.screen,"wifi_list")
         self.assertTrue(state.activate("wifi_pick:Swisscom"))
-        self.assertTrue(state.activate("wifi_password"))
+        self.assertEqual(state.screen,"wifi_password")
         for c in "abcdefgh":
             self.assertTrue(state.activate("wifi_key:"+str(ord(c))))
         self.assertEqual(state.wifi.display_password(),"*"*8)
         self.assertNotIn("abcdefgh",repr(state))
         self.assertTrue(state.activate("wifi_save"))
         self.assertEqual(state.wifi.pending["password"],"abcdefgh")
+        self.assertEqual(state.wifi.pending["op"],"offline_add")
         self.assertEqual(state.wifi.password,"")
         self.assertTrue(state.set_alarm(Alarm(1,"2026-12-29","08:00",("A",),"pending")))
         self.assertEqual(state.screen,"alarm")
-        self.assertEqual(state.wifi.pending,{"op":"lock"})
-        self.assertFalse(state.open_wifi_confirmation())
+        self.assertIsNone(state.wifi.pending)
+        self.assertFalse(state.open_wifi_dialog())
+
+    def test_saved_network_repair_and_auto_close(self):
+        state=AppState(screen="wifi_list",wifi_level=0)
+        data=dict(EMPTY)|{"available":True,"profiles":[{"uuid":ID,"ssid":"Home","mode":"wpa-psk"}],
+                          "networks":[{"ssid":"Home","mode":"wpa-psk","saved":True,"strength":80}]}
+        state.wifi.data=data
+        self.assertTrue(state.activate("wifi_pick:Home"))
+        self.assertEqual(state.wifi.pending,{"op":"offline_connect","uuid":ID})
+        state.wifi.pending=None
+        state.screen=state.wifi.receive(state.screen,"offline_connect",data|{"error":True},"")
+        self.assertEqual(state.screen,"wifi_password")
+        for c in "newpass":
+            self.assertTrue(state.activate("wifi_key:"+str(ord(c))))
+        self.assertTrue(state.activate("wifi_digits"))
+        self.assertTrue(state.activate("wifi_key:49"))
+        state.activate("wifi_save")
+        self.assertEqual(state.wifi.pending["op"],"offline_password")
+        self.assertEqual(state.wifi.pending["uuid"],ID)
+        self.assertEqual(state.wifi.pending["password"],"newpass1")
+        state.wifi.pending=None
+        state.screen=state.wifi.receive(state.screen,"offline_password",data,"")
+        self.assertEqual(state.screen,"wifi_result")
+        state.wifi_level=3
+        self.assertTrue(state.close_wifi_when_connected())
+        self.assertEqual(state.screen,"home")
+        self.assertEqual(state.wifi.password,"")
+
+    def test_failed_password_repair_preserves_old_password(self):
+        b=object.__new__(Backend)
+        b.d=MagicMock()
+        b.d.DBusException=OSError
+        b.d.Dictionary=lambda x,**k:x
+        b.d.String=str
+        b.d.UInt32=int
+        b.d.Boolean=bool
+        b.ensure_offline=MagicMock()
+        b.profile=lambda id:{"mode":"wpa-psk","path":"/p"}
+        conn=MagicMock()
+        b.interface=lambda *args:conn
+        sec="802-11-wireless-security"
+        conn.GetSettings.return_value={"connection":{"autoconnect":True},sec:{"key-mgmt":"wpa-psk"}}
+        conn.GetSecrets.return_value={sec:{"psk":"old-password"}}
+        b.activate=MagicMock(side_effect=WifiError("failed"))
+        with self.assertRaises(WifiError):
+            b.repair_password(ID,PASS)
+        self.assertEqual(conn.UpdateUnsaved.call_args.args[0][sec]["psk"],PASS)
+        self.assertFalse(conn.UpdateUnsaved.call_args.args[0]["connection"]["autoconnect"])
+        self.assertEqual(conn.Update.call_args.args[0][sec]["psk"],"old-password")
+        self.assertTrue(conn.Update.call_args.args[0]["connection"]["autoconnect"])
 
     def test_tft_hit_targets_and_stable_ssid(self):
         state=AppState(screen="wifi_list")
@@ -287,7 +353,7 @@ class WifiTests(unittest.TestCase):
         state.wifi.data["networks"].reverse()
         state.activate(target)
         self.assertEqual(state.wifi.selected["ssid"],"A")
-        for screen in ("wifi_confirm","wifi_menu","wifi_list","wifi_saved","wifi_choose","wifi_profile","wifi_password","wifi_wps_confirm","wifi_busy","wifi_result"):
+        for screen in ("wifi_list","wifi_password","wifi_busy","wifi_result"):
             state.screen=screen
             for btn in state.buttons():
                 x,y,w,h=btn.rect
@@ -300,7 +366,7 @@ class WifiTests(unittest.TestCase):
 
 @unittest.skipUnless(importlib.util.find_spec("flask"),"Flask only installed on target")
 class WifiWebTests(unittest.TestCase):
-    def test_web_gate_routes_and_csrf(self):
+    def test_direct_web_routes_and_csrf(self):
         import ipaddress
         from medclock_web import create_app
         from medclock_store import Store
@@ -310,13 +376,14 @@ class WifiWebTests(unittest.TestCase):
             app.testing=True
             client=app.test_client()
             opts={"base_url":"http://192.168.4.67","environ_overrides":{"REMOTE_ADDR":"192.168.4.23"}}
-            state=dict(EMPTY)|{"remaining":300,"available":True,"profiles":[{"uuid":ID,"ssid":"<& Network","name":"Name","auto":True,"active":True,"visible":True,"priority":0,"mode":"wpa-psk"}]}
+            state=dict(EMPTY)|{"available":True,"profiles":[{"uuid":ID,"ssid":"<& Network","name":"Name","auto":True,"active":True,"visible":True,"priority":0,"mode":"wpa-psk"}]}
             with patch("medclock_web.wifi_call",return_value=(state,"")) as rpc:
                 response=client.get("/wlan",**opts)
                 self.assertEqual(response.status_code,200)
                 self.assertIn(b"&lt;&amp; Network",response.data)
                 csrf=re.search(rb'name="csrf" value="([^"]+)"',response.data).group(1).decode()
                 self.assertEqual(client.post("/wlan",data={"op":"unlock","csrf":csrf},**opts).status_code,400)
+                self.assertEqual(client.post("/wlan",data={"op":"offline_scan","csrf":csrf},**opts).status_code,400)
                 self.assertEqual(client.post("/wlan",data={"op":"scan"},**opts).status_code,403)
                 response=client.post("/wlan",data={"op":"add","ssid":"Home","password":PASS,"mode":"wpa-psk","csrf":csrf},**opts)
                 self.assertEqual(response.status_code,302)

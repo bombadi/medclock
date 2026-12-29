@@ -360,7 +360,7 @@ class MedClockTests(unittest.TestCase):
     def test_menu_and_layout_hit_targets(self):
         state = AppState(screen="menu")
         self.assertEqual([b.action for b in state.buttons()],
-                         ["history_all", "volume", "wifi_start", "home"])
+                         ["history_all", "volume", "home"])
         for screen in ("home", "menu", "volume", "test_alarm", "history"):
             state.screen = screen
             for button in state.buttons():

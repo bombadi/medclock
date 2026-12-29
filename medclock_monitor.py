@@ -13,7 +13,7 @@ from datetime import datetime
 from medclock_store import Store, ZONE
 from medclock_time import current_time_confirmed
 
-VERSION = "0.6"
+VERSION = "0.6.1"
 BATCH = 100
 
 

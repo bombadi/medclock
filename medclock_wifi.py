@@ -5,7 +5,7 @@ import threading
 from queue import Queue, Empty
 
 SOCKET_PATH="/run/medclock-wifi.sock"
-EMPTY={"available":False,"busy":"","message":"","error":False,"remaining":0,
+EMPTY={"available":False,"busy":"","message":"","error":False,
        "revision":0,"profiles":[],"networks":[]}
 
 
