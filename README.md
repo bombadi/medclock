@@ -2,9 +2,9 @@
 
 Ein eigenständiger Medikamentenwecker mit Raspberry Pi Zero W, 2,8″ Adafruit PiTFT-Touchscreen und WLAN-basierter Zeitsynchronisation (NTP).
 
-**Projektstatus:** V0.5 – optionaler VPS-Monitor mit Push-Nachrichten, SQLite-Outbox, Keepalive und Bestätigungsprüfung; Symbolfarben aktualisiert. 27 automatisierte Tests bestanden; VPS- und iPhone-End-to-End-Test ausstehend. Hardware-Watchdog bleibt deaktiviert.
+**Projektstatus:** V0.5.1 (Monitor) – passwortgeschütztes, nur lesendes Dashboard, Tagesübersicht, Monatskalender und Monitor-Ereignisprotokoll. Der Pi bleibt auf V0.5. Insgesamt 34 automatisierte Tests bestanden. Hardware-Watchdog bleibt deaktiviert.
 
-**Aktuelle Installation:** siehe [V0.4 – Betriebssicherheit](#v04--betriebssicherheit). **Update bei bereits eingerichteten Diensten:** siehe V0.4.5. Optional: [V0.5 Monitor einrichten](monitor/README.md).
+**Aktuelle Installation:** siehe [V0.4 – Betriebssicherheit](#v04--betriebssicherheit). **Update bei bereits eingerichteten Diensten:** siehe V0.4.5. Optional: [Monitor einrichten und Dashboard aktivieren](monitor/README.md).
 
 ## Ziel
 

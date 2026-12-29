@@ -13,6 +13,11 @@ from datetime import date, datetime, time as daytime, timedelta
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
+if __package__:
+    from . import dashboard
+else:
+    import dashboard
+
 ZONE = ZoneInfo("Europe/Zurich")
 PATH = Path(os.environ.get("MONITOR_DB", "/data/monitor.sqlite3"))
 DEVICE = os.environ.get("MEDCLOCK_DEVICE_ID", "medclock-01")
@@ -274,6 +279,8 @@ def authorized(environ, name):
 
 def application(environ,start_response):
     path,method = environ.get("PATH_INFO"),environ.get("REQUEST_METHOD")
+    if path == "/" and method in ("GET", "HEAD"):
+        return dashboard.application(environ, start_response, database, time.time())
     code,result = "404 Not Found",{"error":"not found"}
     try:
         if path=="/healthz" and method=="GET":

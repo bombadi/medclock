@@ -1,6 +1,36 @@
-# MedClock Monitor (V0.5)
+# MedClock Monitor (V0.5.1)
 
-Optional für genau ein Gerät. Der Pi behält seinen Tagesplan, die Alarmsteuerung und alle Medikamentennamen lokal. Der VPS speichert Geräte-ID, Zeitplan (Gruppenzeiten), Zeit-/Dienststatus und Bestätigungen. Auch diese Daten sind sensibel. Push-Nachrichten enthalten Uhrzeit und Status, keine Namen. Pushover ist ein Drittanbieter. Keine Fernsteuerung, kein öffentliches Einstellungsinterface, kein Passwort für das lokale Pi-Webinterface; die Monitor-API hingegen ist token-geschützt.
+Optional für genau ein Gerät. Der Pi behält seinen Tagesplan, die Alarmsteuerung und alle Medikamentennamen lokal. Der VPS speichert Geräte-ID, Zeitplan (Gruppenzeiten), Zeit-/Dienststatus und Bestätigungen. Auch diese Daten sind sensibel. Push-Nachrichten enthalten Uhrzeit und Status, keine Namen. Pushover ist ein Drittanbieter. Keine Fernsteuerung, kein öffentliches Einstellungsinterface, kein Passwort für das lokale Pi-Webinterface; die Monitor-API ist token-geschützt und das neue öffentliche, rein lesende Dashboard hat ein separates Passwort.
+
+## Dashboard aktivieren / bestehende VPS-Installation aktualisieren
+
+Das Dashboard unter https://medclock.lmjp.ch/ zeigt den letzten Keepalive, den gemeldeten Gerätezustand, die heutigen Gruppen, deren Bestätigungsstatus, Kalender mit Tagesdetails und die letzten 30 Monitor-Meldungen. Die Standardansicht aktualisiert sich alle 60 Sekunden; ausgewählte frühere Tage bleiben auf der Seite, bis man selbst weiter navigiert. Vergangene Tage beruhen ausschliesslich auf empfangenen Ereignissen; fehlende Daten bedeuten nicht automatisch eine verpasste Erinnerung. Die Anzeige beurteilt keine tatsächliche Medikamenteneinnahme.
+
+Die separate Browseranmeldung (HTTP Basic über HTTPS) ist deaktiviert, solange kein gültiges Dashboard-Passwort konfiguriert ist. Das Passwort muss mindestens 16 Zeichen haben, darf keinem API-Token entsprechen und sollte zufällig generiert werden. Benutzername standardmässig `medclock`. Nie über unverschlüsseltes HTTP anmelden. Der Browser kann die Anmeldung bis zum Schliessen der Sitzung behalten; bei gemeinsam genutzten Geräten ein privates Browserfenster verwenden. Kein eigener Logout-Endpunkt.
+
+Auf einem **bereits eingerichteten VPS** mit funktionierendem HTTPS:
+
+```bash
+cd /opt/medclock-monitor/monitor
+git pull --ff-only
+umask 077
+chmod 600 .env
+if ! grep -Eq '^MONITOR_DASHBOARD_PASSWORD=.{16,}$' .env; then
+  sed -i '/^MONITOR_DASHBOARD_PASSWORD=/d' .env
+  printf 'MONITOR_DASHBOARD_PASSWORD=%s\n' "$(openssl rand -hex 16)" >> .env
+fi
+sudo docker compose up -d --build api
+curl -fsS https://medclock.lmjp.ch/healthz
+curl -s -o /dev/null -w '%{http_code}\n' https://medclock.lmjp.ch/
+```
+
+Bei der zweiten Abfrage ohne Anmeldung wird HTTP 401 erwartet. Das Passwort nur lokal auf dem VPS ablesen:
+
+```bash
+sed -n 's/^MONITOR_DASHBOARD_PASSWORD=//p' .env
+```
+
+Anschliessend die HTTPS-Adresse im Browser aufrufen und den Benutzer `medclock` sowie das generierte Passwort eingeben. Optional `MONITOR_DASHBOARD_USER` in .env anpassen. Keine Zugangsdaten an Dritte weitergeben, in Git committen oder in den Chat kopieren. HTTPS und die automatische HTTP-zu-HTTPS-Weiterleitung in nginx beibehalten. Keine neue Datenbank, keine Port- oder nginx-Änderung, kein Pi-Update nötig. Nur der API-Container muss aktualisiert werden; der Worker läuft weiter.
 
 ## 1. VPS
 
@@ -106,4 +136,4 @@ Keine Änderung am Hardware-Watchdog. Die Aktivierung erzeugt eine persistente S
 - Kein automatisches Backup, kein externer VPS-Watchdog. Für eine komplette Überwachung auch des VPS wäre eine unabhängige Überwachung nötig. Für geplante Abwesenheit ist noch keine Pausenfunktion implementiert.
 - Der Monitor ist eine Zusatzfunktion für einen experimentellen Erinnerungswecker, kein Nachweis der tatsächlichen Einnahme und kein Ersatz für eine unabhängige Erinnerung.
 
-Tests: im Repository `python3 -m unittest -v test_medclock test_monitor`. API, Worker-Logik und Outbox werden ohne externe Dienste getestet; Docker, TLS, tatsächliche Push-Zustellung und Pi-Neustart separat erproben.
+Tests: im Repository `python3 -m unittest -v test_medclock test_monitor test_dashboard`. API, Worker-Logik, Outbox und Dashboard (Authentifizierung, Status-/Kalenderlogik, HTML-Escaping, read-only Datenzugriff) werden ohne externe Dienste getestet; Darstellung im Browser, Docker, TLS und reale Hardware/Push-Zustellung separat erproben.
