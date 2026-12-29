@@ -42,7 +42,7 @@ class MedClockUI:
             pygame.draw.rect(surface, (116, 145, 171), rect, 2, border_radius=9)
         self.text(surface, button.label, rect.center, 36, color)
 
-    def draw(self, state, now, time_confirmed, pressed=None):
+    def draw(self, state, now, time_confirmed, pressed=None, ip_seconds=0):
         surface = pygame.Surface((WIDTH, HEIGHT), 0, 16, MASKS)
         surface.fill(BG)
 
@@ -68,6 +68,17 @@ class MedClockUI:
             self.text(surface, state.result, (160, 43), 36, ACCENT)
             self.text(surface, "Keine Einnahme", (160, 100), 27)
             self.text(surface, "gespeichert.", (160, 129), 27)
+
+        elif state.screen == "ip":
+            self.text(surface, "IP-Adresse", (160, 30), 40)
+            if state.ip_address:
+                self.text(surface, state.ip_address, (160, 105), 40, ACCENT)
+                self.text(surface, "WLAN", (160, 143), 23, SECONDARY)
+            else:
+                self.text(surface, "Keine WLAN-IP", (160, 105), 36, WARNING)
+                self.text(surface, "WLAN-Verbindung prüfen", (160, 143), 23, SECONDARY)
+            self.text(surface, f"Zurück in {ip_seconds} s", (160, 186), 27)
+            self.text(surface, "oder Taster erneut drücken", (160, 214), 20, SECONDARY)
 
         elif state.screen == "time_status":
             self.text(surface, "Zeitstatus", (160, 26), 40)
