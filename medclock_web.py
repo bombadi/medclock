@@ -1,0 +1,170 @@
+#!/usr/bin/env python3
+"""No-password MedClock configuration for the trusted local WLAN only."""
+
+import argparse
+import ipaddress
+import json
+from pathlib import Path
+import secrets
+import socket
+import subprocess
+
+from flask import Flask, abort, flash, redirect, render_template_string, request, session, url_for
+from medclock_store import Store
+
+PAGE = """<!doctype html>
+<html lang="de"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>MedClock</title><style>
+:root{font-family:system-ui,sans-serif;color:#172c40;background:#f0f4f6;color-scheme:light}
+*{box-sizing:border-box}body{margin:0}main{max-width:760px;margin:auto;padding:24px 16px 48px}
+header{display:flex;justify-content:space-between;align-items:center;gap:12px;margin-bottom:28px}
+h1{font-size:2rem;margin:0}h2{font-size:1.35rem;margin:0 0 20px}p{line-height:1.5}
+section{background:white;padding:22px;border-radius:14px;margin:0 0 18px;box-shadow:0 1px 5px #17344712}
+label{font-weight:650;display:block;margin-bottom:5px}input:not([type=checkbox]){font:inherit;padding:12px;border:1px solid #8294a2;border-radius:7px;width:100%;min-height:48px}
+form{margin:0}.fields{display:grid;grid-template-columns:minmax(0,1fr) 140px;gap:12px}
+.check{display:flex;align-items:center;gap:10px;margin:16px 0}.check input{width:22px;height:22px}
+button,.button{font:inherit;font-weight:700;min-height:44px;border:0;border-radius:8px;padding:11px 16px;background:#18664c;color:white;text-decoration:none;cursor:pointer;display:inline-flex;align-items:center;justify-content:center}
+.secondary{background:#e7edf2;color:#183648}.danger{background:#fae5e4;color:#922c28}.badge{font-size:.85rem;background:#dcefe3;color:#205c39;padding:8px 10px;border-radius:6px}
+.warn{background:#fff0cf;color:#72470d;padding:12px 14px;border-radius:8px;margin-bottom:16px}
+.item{display:flex;align-items:center;gap:14px;padding:14px 0;border-top:1px solid #e0e7eb}
+.item:first-of-type{border-top:0}.time{font-size:1.45rem;font-weight:750;min-width:72px;font-variant-numeric:tabular-nums}
+.details{flex:1;min-width:0;overflow-wrap:anywhere}.muted{color:#586e7c;font-size:.9rem}.actions{display:flex;gap:8px;flex-wrap:wrap}
+@media(max-width:540px){.fields{grid-template-columns:1fr}.item{flex-wrap:wrap}.actions{width:100%;justify-content:flex-end}main{padding:16px 12px}section{padding:16px}}
+</style></head><body><main>
+<header><h1>MedClock</h1><span class="badge">Lokales WLAN</span></header>
+{% if not time_ok %}<div class="warn">Uhrzeit noch nicht bestätigt. Warten Sie auf die Zeitsynchronisation.</div>{% endif %}
+{% for message in get_flashed_messages() %}<div class="warn">{{ message }}</div>{% endfor %}
+{% if removing %}
+<section><h2>Erinnerung löschen?</h2><p><strong>{{ removing.name }}</strong> – täglich {{ removing.hhmm }}</p>
+<p>Bereits erstellte Erinnerungen und Bestätigungen bleiben im Verlauf.</p>
+<form method="post" action="{{ url_for('delete', reminder_id=removing.id) }}">
+<input type="hidden" name="csrf" value="{{ csrf }}"><button class="danger">Löschen</button>
+<a class="button secondary" href="{{ url_for('index') }}">Abbrechen</a></form></section>
+{% else %}
+<section><h2>{{ 'Erinnerung bearbeiten' if editing else 'Neue Erinnerung' }}</h2>
+<form method="post" action="{{ url_for('save') }}">
+<input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="id" value="{{ editing.id if editing else '' }}">
+<div class="fields"><div><label for="name">Medikament</label><input id="name" name="name" maxlength="42" required value="{{ editing.name if editing else '' }}" placeholder="Medikamentenname"></div>
+<div><label for="hhmm">Uhrzeit</label><input id="hhmm" name="hhmm" type="time" required value="{{ editing.hhmm if editing else '' }}"></div></div>
+<label class="check"><input type="checkbox" name="enabled" {% if not editing or editing.enabled %}checked{% endif %}>Tägliche Erinnerung aktiv</label>
+<button>Speichern</button> {% if editing %}<a class="button secondary" href="{{ url_for('index') }}">Abbrechen</a>{% endif %}
+</form></section>
+{% endif %}
+<section><h2>Medikamentenplan</h2>
+{% for r in reminders %}
+<div class="item"><div class="time">{{ r.hhmm }}</div>
+<div class="details"><strong>{{ r.name }}</strong><div class="muted">{{ 'Täglich · Aktiv' if r.enabled else 'Inaktiv' }}</div></div>
+<div class="actions"><a class="button secondary" href="{{ url_for('index', edit=r.id) }}">Bearbeiten</a><a class="button danger" href="{{ url_for('index', remove=r.id) }}">Löschen</a></div></div>
+{% else %}<p class="muted">Noch keine Erinnerungen eingerichtet.</p>{% endfor %}
+</section>
+<section><h2>Letzte Erinnerungen</h2>
+{% set states={'confirmed':'Bestätigt','pending':'Offen','snoozed':'Verschoben','missed':'Verpasst'} %}
+{% for r in history %}<div class="item">
+<div class="time">{{ r.hhmm }}</div><div class="details"><strong>{{ r.names|join(', ') }}</strong>
+<div class="muted">{{ r.day }} · {{ states.get(r.status,r.status) }}</div></div></div>
+{% else %}<p class="muted">Noch keine Einträge.</p>{% endfor %}
+</section></main></body></html>"""
+
+
+def current_time_confirmed():
+    if Path("/run/systemd/timesync/synchronized").exists():
+        return True
+    try:
+        r = subprocess.run(["timedatectl", "show", "--property=NTPSynchronized", "--value"],
+                           capture_output=True, text=True, timeout=1, check=True)
+        return r.stdout.strip() == "yes"
+    except (OSError, subprocess.SubprocessError):
+        return False
+
+
+def wlan_network(interface):
+    r = subprocess.run(["ip", "-j", "-4", "address", "show", "dev", interface, "scope", "global"],
+                       capture_output=True, text=True, check=True, timeout=2)
+    for link in json.loads(r.stdout):
+        for entry in link.get("addr_info", []):
+            if entry.get("family") == "inet":
+                iface = ipaddress.IPv4Interface(f"{entry['local']}/{entry['prefixlen']}")
+                if not (iface.ip.is_loopback or iface.ip.is_link_local or iface.ip.is_unspecified):
+                    return str(iface.ip), iface.network
+    raise RuntimeError("Keine WLAN-IP; erst mit WLAN verbinden.")
+
+
+def create_app(store, address, network):
+    app = Flask(__name__)
+    app.secret_key = secrets.token_bytes(32)
+    app.config.update(MAX_CONTENT_LENGTH=16384, SESSION_COOKIE_HTTPONLY=True, SESSION_COOKIE_SAMESITE="Strict")
+    hostname = socket.gethostname().lower()
+    allowed_hosts = {address, hostname, hostname + ".local"}
+
+    @app.before_request
+    def local_only():
+        try:
+            peer = ipaddress.ip_address(request.remote_addr or "")
+        except ValueError:
+            abort(403)
+        if peer not in network or request.host.split(":")[0].lower() not in allowed_hosts:
+            abort(403)
+        if request.method == "POST":
+            token = session.get("csrf", "")
+            supplied = request.form.get("csrf", "")
+            if not token or not supplied.isascii() or not secrets.compare_digest(token, supplied):
+                abort(403)
+
+    @app.after_request
+    def privacy(response):
+        response.headers["Cache-Control"] = "no-store"
+        response.headers["X-Content-Type-Options"] = "nosniff"
+        response.headers["X-Frame-Options"] = "DENY"
+        response.headers["Content-Security-Policy"] = "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'"
+        return response
+
+    @app.get("/")
+    def index():
+        if "csrf" not in session:
+            session["csrf"] = secrets.token_urlsafe(24)
+        rows = store.reminders()
+        edit_id = request.args.get("edit", type=int)
+        remove_id = request.args.get("remove", type=int)
+        return render_template_string(PAGE, csrf=session["csrf"], reminders=rows,
+                                      editing=next((r for r in rows if r["id"] == edit_id), None),
+                                      removing=next((r for r in rows if r["id"] == remove_id), None),
+                                      time_ok=current_time_confirmed(), history=store.history())
+
+    @app.post("/save")
+    def save():
+        if not current_time_confirmed():
+            flash("Uhrzeit noch nicht bestätigt. Bitte später erneut speichern.")
+            return redirect(url_for("index"))
+        try:
+            raw_id = request.form.get("id", "")
+            store.save(request.form.get("name", ""), request.form.get("hhmm", ""),
+                       request.form.get("enabled") == "on", int(raw_id) if raw_id else None)
+        except ValueError as exc:
+            flash(str(exc))
+        return redirect(url_for("index"))
+
+    @app.post("/delete/<int:reminder_id>")
+    def delete(reminder_id):
+        store.delete(reminder_id)
+        return redirect(url_for("index"))
+
+    return app
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--interface", default="wlan0")
+    parser.add_argument("--port", type=int, default=8080)
+    args = parser.parse_args()
+    import os
+    if os.geteuid() == 0:
+        parser.error("Bitte als normaler Benutzer ohne sudo starten.")
+    from waitress import serve
+    address, network = wlan_network(args.interface)
+    app = create_app(Store(), address, network)
+    print(f"MedClock: http://{address}:{args.port} (kein Passwort, nur lokales Subnetz {network})", flush=True)
+    serve(app, host=address, port=args.port, threads=2)
+
+
+if __name__ == "__main__":
+    main()
