@@ -2,7 +2,7 @@
 
 Ein eigenständiger Medikamentenwecker mit Raspberry Pi Zero W, 2,8″ Adafruit PiTFT-Touchscreen und WLAN-basierter Zeitsynchronisation (NTP).
 
-**Projektstatus:** Hardware-Inbetriebnahme. Der kapazitive PiTFT-Treiber und das Touch-Eingabegerät wurden erkannt. RGB565-Grafikausgabe und interaktiver Touch-Test inklusive Koordinatentransformation wurden auf dem Zielgerät erfolgreich bestätigt. V0.1 der seniorenfreundlichen Oberfläche ist implementiert; der praktische Test der neuen Oberfläche sowie die echte Alarmplanung stehen noch aus.
+****Projektstatus:** Hardwaretests für Display, Touch, IP-Taster und USB-Audio bestätigt. V0.2 mit täglicher Medikamentenplanung, gruppierten Erinnerungen, Signalton und lokalem Webinterface implementiert; End-to-End-Test auf dem Zielgerät ausstehend.
 
 ## Ziel
 
@@ -64,7 +64,7 @@ flowchart TD
 - USB-Audio über ALSA für akustische Erinnerungen; programmatische Alarmton-Steuerung noch zu implementieren
 - Systemzeit über NTP (systemd-timesyncd); WLAN über NetworkManager
 - Lokale Datenspeicherung (SQLite als Vorschlag)
-- Leichtgewichtiges lokales Webinterface (Flask als Vorschlag) für Medikamentennamen, Erinnerungszeiten und Geräteeinstellungen; Zugriffsschutz vor Freigabe implementieren
+- Leichtgewichtiges lokales Webinterface (Flask und Waitress) für Medikamentennamen und Erinnerungszeiten; ausdrücklich ohne Passwort, mit direkter Subnetzbeschränkung und CSRF-Schutz
 - systemd für Autostart und automatischen Neustart
 
 CircuitPython/Blinka ist nicht erforderlich; entsprechende Bibliotheken können bei Bedarf ergänzt werden.
@@ -233,7 +233,7 @@ Auf dem Display nacheinander die vier Eckfelder (OL, OR, UL, UR) und MITTE berü
 
 Die Transformation wurde mit den gemeldeten Rohwerten rechnerisch sowie auf dem Pi durch den Anwender praktisch bestätigt. Der interaktive Touch-Test funktioniert einwandfrei.
 
-## V0.1: Seniorenfreundlicher GUI-Prototyp
+## V0.1: Seniorenfreundlicher GUI-Prototyp (historisch)
 
 MedClock verwendet anschliessend an die bestätigten Hardwaretests eine bewusst minimalistische Oberfläche: sehr grosse Uhrzeit, hoher Kontrast, grossflächige Buttons und wenige Bedienelemente. Die Buttons reagieren erst, wenn der Finger auf dem gewählten Feld losgelassen wird; ein Verlassen des Feldes vor dem Loslassen bricht die Aktion ab.
 
@@ -248,12 +248,12 @@ MedClock verwendet anschliessend an die bestätigten Hardwaretests eine bewusst 
 cd ~/medclock
 git pull
 sudo apt install -y python3-pygame python3-evdev
-sudo /usr/bin/python3 medclock.py
+/usr/bin/python3 medclock.py
 ```
 
 Die Hauptansicht zeigt die Uhrzeit, das Datum (bei bestätigter Zeitbasis) und den Status „Keine Erinnerung eingerichtet“. Im Menü können über **Testalarm** die Alarmansicht und die beiden Test-Aktionen getestet werden. Unter **Zeitstatus** kann geprüft werden, ob seit dem Start eine gültige Internetzeit bestätigt wurde. Das Programm läuft bis Ctrl+C.
 
-**Wichtig:** Dieser Prototyp plant keine echten Erinnerungen, spielt keinen Alarmton ab, protokolliert keine Einnahmen und programmiert kein WLAN. „Eingenommen“ und „Später“ dienen ausschliesslich als Navigationstests. Für einen echten Medikamentenwecker sind weitere Implementierung und Validierung erforderlich.
+**Historischer Stand V0.1:** Der ursprüngliche Prototyp plante keine echten Erinnerungen und hatte keinen Ton. Seit V0.2 gibt es eine experimentelle Alarmplanung; siehe den folgenden Abschnitt. Der Menüpunkt Testalarm bleibt ein expliziter Test ohne Einnahmeprotokoll.
 
 Optional können Vorschau-PNGs auf einem System mit Pygame erstellt werden:
 
@@ -273,12 +273,12 @@ Standardmässig wird BCM GPIO 22 verwendet (Eingang mit Pull-up und Entprellung)
 cd ~/medclock
 git pull
 sudo apt install -y python3-gpiozero python3-lgpio
-sudo /usr/bin/python3 medclock.py
+/usr/bin/python3 medclock.py
 ```
 
-Bei abweichender Tasterbelegung z.B. `sudo /usr/bin/python3 medclock.py --ip-button 23` ausführen. `--no-ip-button` deaktiviert die Hardwaretaste. Standardinterface für die IP-Abfrage ist `wlan0`, alternativ `--network-interface <interface>`.
+Bei abweichender Tasterbelegung z.B. `/usr/bin/python3 medclock.py --ip-button 23` ausführen. `--no-ip-button` deaktiviert die Hardwaretaste. Standardinterface für die IP-Abfrage ist `wlan0`, alternativ `--network-interface <interface>`.
 
-Die IP wird lokal ermittelt; bei fehlender WLAN-IP wird dies angezeigt. Der Webserver ist noch nicht implementiert. Programmsyntax, IP-Abfrage (simuliert), GPIO-Event-Verarbeitung, Zehn-Sekunden-Timer, manuelles Schliessen und Alarm-Priorität wurden geprüft; der physische Taster wurde auf dem Pi erfolgreich bestätigt.
+Die IP wird lokal ermittelt; bei fehlender WLAN-IP wird dies angezeigt. Das Webinterface ist seit V0.2 über die angezeigte WLAN-IP mit Port 8080 erreichbar, sofern der Webserver läuft. Programmsyntax, IP-Abfrage (simuliert), GPIO-Event-Verarbeitung, Zehn-Sekunden-Timer, manuelles Schliessen und Alarm-Priorität wurden geprüft; der physische Taster wurde auf dem Pi erfolgreich bestätigt.
 
 ## Phase 2: WLAN und NTP (geplant)
 
@@ -313,6 +313,70 @@ alsamixer -c 0
 
 Für den späteren Alarm sollte die Applikation das USB-Audiogerät über seine Karte-ID ansprechen (nicht ausschliesslich über eine wechselnde Kartennummer). Der integrierte Alarmton mit Start, Stopp, Wiederholung und Lautstärke ist noch zu implementieren und zu testen.
 
+## V0.2: Medikamentenplanung, Webinterface und Signalton
+
+### Einrichtung
+
+GUI und Webserver müssen **als derselbe normale Benutzer ohne sudo** laufen, damit beide dieselbe private SQLite-Datenbank verwenden. Die Datenbank liegt standardmässig in `~/.local/share/medclock/medclock.sqlite3`, nicht im Git-Repository.
+
+```bash
+cd ~/medclock
+git pull
+sudo apt install -y python3-flask python3-waitress python3-pygame python3-evdev python3-gpiozero python3-lgpio alsa-utils
+id -nG
+```
+
+Falls der Benutzer nicht in den benötigten Gruppen ist (Raspberry Pi OS), ergänzen:
+
+```bash
+sudo usermod -aG video,input,gpio,audio "$USER"
+```
+
+SSH-Verbindung danach beenden und neu verbinden, damit die Gruppenzugehörigkeiten wirksam sind.
+
+**SSH-Terminal 1:**
+
+```bash
+cd ~/medclock
+/usr/bin/python3 medclock.py
+```
+
+**SSH-Terminal 2:**
+
+```bash
+cd ~/medclock
+/usr/bin/python3 medclock_web.py
+```
+
+Im Webbrowser am Laptop die vom Webserver ausgegebene Adresse öffnen, z.B. `http://192.168.1.42:8080`. Der Hardware-IP-Taster zeigt die jeweils aktuelle IP.
+
+### Webinterface
+
+- Medikamentenname (bis 42 Zeichen), tägliche Uhrzeit und Aktiv/Inaktiv
+- Bearbeiten und Löschen mit separatem Bestätigungsschritt
+- Anzeige der letzten 30 gemeinsamen Erinnerungsereignisse
+- **Kein Passwort**, gemäss Projektentscheidung; HTTP, Bindung an die WLAN-IPv4-Adresse und Begrenzung auf das lokale IPv4-Subnetz; CSRF-Schutz gegen fremde Webseiten
+- Der Server ist nicht für eine Internetfreigabe vorgesehen. Alle Geräte im zugelassenen Subnetz können die Daten lesen und bearbeiten. Keine Portweiterleitung einrichten; Fernzugriff ausserhalb des Heimnetzes separat absichern.
+- Keine personenbezogenen Daten oder Einstellungen im Git-Repository speichern.
+
+### Gemeinsame Erinnerung und Ton
+
+Medikamente mit identischer täglicher Uhrzeit werden in einer einzigen persistenten Alarmgruppe zusammengefasst. Die Gruppe zeigt die Namen (zwei pro Seite bei längeren Listen) und wird einmal bestätigt. **Später (5 Min.)** setzt die Erinnerung um fünf Minuten aus. Dabei wird die Gruppe nicht als bestätigt gespeichert.
+
+Der USB-Lautsprecher spielt einen selbst erzeugten elektronischen Doppelton über `aplay -D plughw:CARD=Device,DEV=0`. Die Wiedergabe wiederholt sich etwa alle sechs Sekunden und stoppt bei Bestätigung oder Verschieben. Der Menüpunkt Testalarm spielt ebenfalls den Ton, speichert aber nichts. Ein Audiofehler wird auf der Alarmansicht angezeigt.
+
+Beispieltest: ein fiktives Medikament „Test A“ und „Test B“ auf dieselbe Uhrzeit in der nächsten Minute setzen, auf Alarmgruppe warten, Verschieben oder Eingenommen testen. Danach die Testeinträge löschen.
+
+### Validierung und Grenzen
+
+```bash
+/usr/bin/python3 -m unittest -v test_medclock
+```
+
+Syntax und automatisierte Tests für Gruppierung, Schlummerfunktion, persistente Bestätigung, verpasste Alarme, Seitenwechsel, Alarmpriorität und WAV-Format sind erfolgreich. Flask, die vollständige Darstellung, GPIO und die integrierte ALSA-Wiedergabe müssen auf dem Pi getestet werden.
+
+V0.2 ist ein Entwicklungsstand und noch kein zuverlässig validierter Medikamentenwecker. Es werden tägliche Zeiten unterstützt, keine individuellen Wochentage. Die Planung setzt eine bestätigte Systemzeit voraus. Beim Neustart werden über 90 Sekunden alte offene bzw. fällige verschobene Ereignisse als verpasst markiert, statt alte Alarme unbemerkt nachzuholen. Die automatische Nachverfolgung erfasst nur heute und gestern anhand der bekannten Konfiguration, keine längeren Offline-Lücken. Eingabebestätigung ist eine Benutzerangabe, kein Nachweis der tatsächlichen Einnahme. Eine unabhängige Erinnerung muss bis zur zuverlässigen Erprobung bestehen bleiben.
+
 ## Phase 3: Minimal Viable Product (MVP)
 
 ### Oberfläche
@@ -328,9 +392,10 @@ Designziel: minimalistisch und besonders seniorenfreundlich. Eine klare, kontras
 
 ### Funktionsumfang
 
-- [ ] Mehrere tägliche Erinnerungen mit Medikamentennamen und wählbaren Wochentagen
-- [ ] Intuitives Webinterface am Laptop zur lokalen Konfiguration (LAN/WLAN)
-- [ ] Zugriffsschutz und sichere lokale Speicherung der Medikamentendaten
+- [x] Mehrere tägliche Erinnerungen mit Medikamentennamen (V0.2)
+- [ ] Wählbare Wochentage (spätere Erweiterung)
+- [x] Lokales Webinterface am Laptop zur Konfiguration (V0.2, Zielgerätetest ausstehend)
+- [x] Lokale GUI/Web-Datenbank und LAN-Bindung mit CSRF-Schutz implementiert; bewusst ohne Passwort (alle Geräte im erlaubten Subnetz können Einstellungen ändern)
 - [ ] Akustische und visuelle Alarmierung
 - [ ] Bestätigung der Erinnerung per Touch
 - [ ] Schlummerfunktion und wiederholte Erinnerungen
@@ -360,13 +425,14 @@ Erfasste Bestätigungen sind Benutzerangaben und kein Nachweis der tatsächliche
 - [x] V0.1 GUI-Prototyp auf dem Pi verifiziert
 - [x] Temporäre IP-Ansicht per Hardwaretaste implementiert
 - [x] Physische IP-Taste auf dem Pi verifiziert
-- [ ] Echte Alarmplanung, Signalton, Erinnerungsverwaltung und persistente Bestätigungen implementieren
+- [x] V0.2: tägliche Alarmplanung, Signalton, gemeinsames Bestätigen, Webinterface und persistente SQLite-Ereignisse implementiert
+- [ ] V0.2: End-to-End-Test auf dem Pi
 - [ ] Neustart, Stromausfall, verpasste Alarme und Zeitumstellungen testen
 - [ ] WLAN-Wiederverbindung und Verhalten bei Internet-Ausfall verifizieren
 - [ ] Optional Read-only-Root-Dateisystem mit separatem beschreibbarem Datenbereich evaluieren
 - [ ] Gehäuse entwerfen und drucken
 
-WLAN bleibt sowohl während der Entwicklung als auch im Betrieb aktiv. Das Webinterface gehört jetzt zum MVP. Die Konfiguration soll vom Laptop im lokalen Netzwerk erfolgen, die alltägliche Bedienung am Gerät möglichst einfach bleiben. Zugriff von ausserhalb des Heimnetzes ist eine separate Entscheidung; den Webserver nicht direkt via Portweiterleitung im Internet exponieren.
+WLAN bleibt sowohl während der Entwicklung als auch im Betrieb aktiv. Das Webinterface gehört zum MVP und ist in V0.2 ohne Passwort implementiert. Die Konfiguration soll vom Laptop im lokalen Netzwerk erfolgen, die alltägliche Bedienung am Gerät möglichst einfach bleiben. Zugriff von ausserhalb des Heimnetzes ist eine separate Entscheidung; den Webserver nicht direkt via Portweiterleitung im Internet exponieren.
 
 ## Zuverlässigkeit
 
