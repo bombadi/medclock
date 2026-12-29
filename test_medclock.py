@@ -304,6 +304,54 @@ class MedClockTests(unittest.TestCase):
         self.assertTrue(state.activate("alarm_confirm"))
         self.assertEqual(state.action_request, (1, "confirm"))
 
+    def test_feedback_wave_fast_onset_and_duration(self):
+        from array import array
+        from medclock_tones import volume_feedback_path, TONE_IDS
+        with wave.open(str(volume_feedback_path()), "rb") as w:
+            rate = w.getframerate()
+            channels = w.getnchannels()
+            count = w.getnframes()
+            pcm = array("h")
+            pcm.frombytes(w.readframes(count))
+        self.assertEqual(channels, 2)
+        self.assertAlmostEqual(count/rate, .21, places=3)
+        peak = max(abs(sample) for sample in pcm)
+        self.assertGreater(max(abs(sample) for sample in pcm[:int(rate*.01)*2]), peak*.85)
+        self.assertEqual(pcm[0], 0)
+        self.assertEqual(pcm[-1], 0)
+        self.assertNotIn("volume-feedback", TONE_IDS)
+
+    def test_feedback_is_one_shot_and_low_latency(self):
+        from unittest.mock import MagicMock, patch
+        from medclock_audio import AlarmAudio
+        from array import array
+        recorded = []
+        def fake_play(command, **kwargs):
+            if "stdin" in kwargs:
+                with wave.open(kwargs["stdin"], "rb") as w:
+                    pcm = array("h")
+                    pcm.frombytes(w.readframes(w.getnframes()))
+                recorded.append((command, max(abs(s) for s in pcm)))
+            return MagicMock(poll=lambda: 0, returncode=0)
+        with tempfile.TemporaryDirectory() as tmp, patch("medclock_audio.subprocess.Popen", side_effect=fake_play) as spawn:
+            audio = AlarmAudio(tmp)
+            audio.poll(("volume",1), DEFAULT_TONE, 25)
+            audio.poll(("volume",1), DEFAULT_TONE, 25)
+            self.assertEqual(spawn.call_count, 1)
+            self.assertEqual(len(recorded), 1)
+            self.assertIn("80000", recorded[0][0])
+            self.assertIn("10000", recorded[0][0])
+            self.assertFalse(audio.path.exists(), "UI feedback must not write alarm WAV to disk")
+            audio.poll(("volume",2), DEFAULT_TONE, 50)
+            self.assertEqual(spawn.call_count, 2)
+            self.assertAlmostEqual(recorded[1][1]/recorded[0][1], 2, places=2)
+            # A real alarm retains its original WAV and independent playback.
+            audio.poll(42, DEFAULT_TONE, 35)
+            self.assertEqual(spawn.call_count, 3)
+            self.assertTrue(audio.path.exists())
+            self.assertEqual(len(recorded), 2)
+            audio.stop()
+
     def test_audio_file(self):
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / "tone.wav"

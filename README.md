@@ -2,9 +2,9 @@
 
 Ein eigenständiger Medikamentenwecker mit Raspberry Pi Zero W, 2,8″ Adafruit PiTFT-Touchscreen und WLAN-basierter Zeitsynchronisation (NTP).
 
-**Projektstatus:** V0.4.3 – Verlaufsfehler korrigiert, verpasste Erinnerungen direkt in der Erinnerungsansicht mit nachträglicher Bestätigung, vereinfachtes Menü ohne Zeitstatus. V0.4.1: GUI und Webserver unter systemd auf dem Pi gestartet; Hardware-Watchdog vorerst deaktiviert. Lautstärketaster ändern die gespeicherte Lautstärke in 10-Prozentpunkt-Schritten. 16 automatisierte Tests bestanden; V0.4.3 auf dem Pi noch zu prüfen.
+**Projektstatus:** V0.4.4 – schnelle, separate Lautstärke-Rückmeldung; V0.4.3 korrigiert den Verlauf und ermöglicht die nachträgliche Bestätigung verpasster Erinnerungen. V0.4.1: GUI und Webserver unter systemd auf dem Pi gestartet; Hardware-Watchdog vorerst deaktiviert. 18 automatisierte Tests bestanden; die tatsächliche Latenz der USB-Audioausgabe auf dem Pi ist zu prüfen.
 
-**Aktuelle Installation:** siehe [V0.4 – Betriebssicherheit](#v04--betriebssicherheit). **Update bei bereits eingerichteten Diensten:** siehe V0.4.3.
+**Aktuelle Installation:** siehe [V0.4 – Betriebssicherheit](#v04--betriebssicherheit). **Update bei bereits eingerichteten Diensten:** siehe V0.4.4.
 
 ## Ziel
 
@@ -314,6 +314,22 @@ alsamixer -c 0
 ```
 
 Für den späteren Alarm sollte die Applikation das USB-Audiogerät über seine Karte-ID ansprechen (nicht ausschliesslich über eine wechselnde Kartennummer). Der integrierte Alarmton mit Start, Stopp, Wiederholung und Lautstärke ist seit V0.3 implementiert.
+
+## V0.4.4 – Schneller, sanfter Lautstärke-Beep
+
+Bei jedem physischen oder Touch-Lautstärketastendruck im Ruhezustand wird unmittelbar nach dem Speichern der neuen Lautstärke ein eigener sanfter Beep (`sounds/volume-feedback.wav`) gestartet: 210 ms Dauer, etwa 6 ms Einschwingen und weiches Ausklingen. Er wird in der neuen Lautstärke einmal abgespielt; auch wiederholte Tastendrücke an der Lautstärkegrenze geben Rückmeldung. Der Beep zählt nicht zu den zehn auswählbaren Alarmtönen.
+
+Die kurze PCM-Datei wird im RAM skaliert und über stdin an ALSA übergeben, ohne eine WAV-Datei auf die SD-Karte zu schreiben. Nur für den Beep werden eine Pufferzeit von 80 ms, eine Periodenzeit von 20 ms und ein Startdelay von 10 ms angefragt; ALSA kann je nach USB-Gerät davon abweichen. Der reguläre Alarm und der Testalarm bleiben unverändert und haben Vorrang. Die tatsächliche Audio-Latenz ist hardwareabhängig.
+
+```bash
+cd ~/medclock
+git pull --ff-only
+sync
+python3 -m unittest -v test_medclock
+sudo systemctl restart medclock medclock-web
+```
+
+18 automatisierte Tests bestanden, einschliesslich schneller Hüllkurve, einmaliger Wiedergabe, relativer Lautstärke und Priorität normaler Alarme. ALSA-Aufruf simuliert; die reale Latenz und Klangwahrnehmung auf dem Pi prüfen.
 
 ## V0.4.3 – Verpasste Erinnerungen nachträglich bestätigen
 

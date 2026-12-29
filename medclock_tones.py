@@ -28,6 +28,11 @@ def sound_path(tone):
     return Path(__file__).resolve().parent / "sounds" / (tone + ".wav")
 
 
+def volume_feedback_path():
+    # A UI sound effect, not one of the ten selectable reminder tones.
+    return Path(__file__).resolve().parent / "sounds" / "volume-feedback.wav"
+
+
 def validate_volume(value):
     if not isinstance(value, int) or not MIN_VOLUME <= value <= MAX_VOLUME:
         raise ValueError(f"Lautstärke muss zwischen {MIN_VOLUME} und {MAX_VOLUME}% liegen.")

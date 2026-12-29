@@ -58,11 +58,32 @@ def render(voices, target):
         out.writeframes(pcm)
 
 
+def render_volume_feedback(target):
+    """A single gentle UI beep, no lead-in silence or slow fade."""
+    duration, attack, release = .21, .006, .065
+    pcm = bytearray()
+    frames = round(duration * RATE)
+    for i in range(frames):
+        t = i / RATE
+        edge = min(1.0, t / attack, (frames - 1 - i) / RATE / release)
+        envelope = .5 - .5 * math.cos(math.pi * max(0.0, edge))
+        phase = 2 * math.pi * 640 * t
+        signal = (.93 * math.sin(phase) + .07 * math.sin(2 * phase))
+        value = round(32767 * .60 * envelope * signal)
+        pcm.extend(struct.pack("<hh", value, value))
+    with wave.open(str(target), "wb") as out:
+        out.setnchannels(2)
+        out.setsampwidth(2)
+        out.setframerate(RATE)
+        out.writeframes(pcm)
+
+
 def generate(directory):
     directory = Path(directory)
     directory.mkdir(parents=True, exist_ok=True)
     for (tone, _label), voices in zip(TONE_OPTIONS, SPECS):
         render(voices, directory / (tone + ".wav"))
+    render_volume_feedback(directory / "volume-feedback.wav")
 
 
 if __name__ == "__main__":

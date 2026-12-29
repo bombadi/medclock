@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""MedClock V0.4.3 — on-device reminder and alarm prototype."""
+"""MedClock V0.4.4 — on-device reminder and alarm prototype."""
 
 import argparse
 from datetime import datetime
@@ -205,7 +205,7 @@ def main():
                     print(f"Lautstärke {delta:+}%: BCM GPIO {pin}", flush=True)
                 except Exception as exc:
                     print(f"WARNING: Volume button GPIO {pin} unavailable: {exc}", flush=True)
-        print(f"MedClock V0.4.3: {args.device}, {touch.name}")
+        print(f"MedClock V0.4.4: {args.device}, {touch.name}")
         print("Experimental reminder prototype. Ctrl+C ends the program.")
         try:
             store = Store()
@@ -224,7 +224,12 @@ def main():
                 return
             try:
                 tone, volume = store.adjust_volume(delta)
-                state.volume_changed(tone, volume, time.monotonic())
+                tick = time.monotonic()
+                state.volume_changed(tone, volume, tick)
+                # Start the short feedback now, rather than waiting for
+                # the scheduler scan or the next screen redraw.
+                if audio is not None and state.screen not in ("alarm", "test_alarm"):
+                    audio.poll(state.sound_key(tick), tone, volume)
                 print(f"Lautstärke: {volume} %", flush=True)
             except (OSError, sqlite3.Error, ValueError) as exc:
                 state.storage_error = True

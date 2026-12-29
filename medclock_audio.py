@@ -4,13 +4,14 @@ from array import array
 from pathlib import Path
 import subprocess
 import sys
+import tempfile
 import time
 import wave
 
-from medclock_tones import DEFAULT_TONE, DEFAULT_VOLUME, sound_path, validate_volume
+from medclock_tones import DEFAULT_TONE, DEFAULT_VOLUME, sound_path, validate_volume, volume_feedback_path
 
 
-def render_scaled(source, target, volume):
+def scaled_pcm(source, volume):
     """Scale PCM16 samples in software; never mute a reminder completely."""
     validate_volume(volume)
     with wave.open(str(source), "rb") as r:
@@ -26,10 +27,15 @@ def render_scaled(source, target, volume):
         samples[i] = round(sample * gain)
     if sys.byteorder != "little":
         samples.byteswap()
+    return params, samples.tobytes()
+
+
+def render_scaled(source, target, volume):
+    params, pcm = scaled_pcm(source, volume)
     temporary = Path(target).with_suffix(".tmp.wav")
     with wave.open(str(temporary), "wb") as out:
         out.setparams(params)
-        out.writeframes(samples.tobytes())
+        out.writeframes(pcm)
     temporary.replace(target)
 
 
@@ -50,8 +56,24 @@ class AlarmAudio:
         self.next_time = 0
         self.started_at = 0
 
+    def start_volume_feedback(self, volume):
+        # The cue is only 210 ms. Scale in memory, not on the SD card,
+        # and use a small playback buffer to avoid a delayed onset.
+        params, pcm = scaled_pcm(volume_feedback_path(), volume)
+        with tempfile.TemporaryFile(dir="/dev/shm") as cue:
+            with wave.open(cue, "wb") as out:
+                out.setparams(params)
+                out.writeframes(pcm)
+            cue.seek(0)
+            return subprocess.Popen(
+                ["aplay", "-q", "-D", self.device, "-B", "80000", "-F", "20000",
+                 "-R", "10000", "-t", "wav"],
+                stdin=cue, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+            )
+
     def poll(self, key, tone=DEFAULT_TONE, volume=DEFAULT_VOLUME):
-        requested = (tone, volume)
+        preview = isinstance(key, tuple) and len(key) == 2 and key[0] == "volume"
+        requested = ("volume-feedback" if preview else tone, volume)
         if key != self.key or requested != self.settings:
             self.stop()
             self.key = key
@@ -71,8 +93,13 @@ class AlarmAudio:
             self.failed = True
             print("WARNING: ALSA alarm playback timed out.", flush=True)
         if self.process is None and time.monotonic() >= self.next_time:
-            self.next_time = time.monotonic() + 6
+            # A volume change is a single cue, never a repeating alarm.
+            self.next_time = float("inf") if preview else time.monotonic() + 6
             try:
+                self.started_at = time.monotonic()
+                if preview:
+                    self.process = self.start_volume_feedback(volume)
+                    return
                 if self.rendered_settings != requested or not self.path.exists():
                     render_scaled(sound_path(tone), self.path, volume)
                     self.rendered_settings = requested
