@@ -1,17 +1,20 @@
 #!/usr/bin/env python3
-"""MedClock V0.1 — on-device GUI prototype (NO real reminders)."""
+"""MedClock V0.2 — on-device reminder and alarm prototype."""
 
 import argparse
 from datetime import datetime
 import os
 from pathlib import Path
 import select
+import sqlite3
 import subprocess
 import time
 
 from display_test import framebuffer_stride, frame_bytes, write_frame, pygame
 from medclock_state import AppState
 from medclock_network import IPButton, local_ipv4
+from medclock_store import Store, data_dir, ZONE
+from medclock_audio import AlarmAudio
 from medclock_ui import MedClockUI
 from touch_test import find_touch_device, map_touch
 from evdev import ecodes
@@ -131,7 +134,7 @@ def previews(ui, directory):
     directory.mkdir(parents=True, exist_ok=True)
     for screen in ("home", "menu", "test_alarm", "result", "time_status", "ip"):
         state = AppState(screen=screen, result="Test bestätigt", ip_address="192.0.2.10")
-        surface = ui.draw(state, datetime.now(), True, ip_seconds=10 if screen == "ip" else 0)
+        surface = ui.draw(state, datetime.now(ZONE), True, ip_seconds=10 if screen == "ip" else 0)
         pygame.image.save(surface, str(directory / f"{screen}.png"))
     print(f"Preview PNGs saved to {directory}")
 
@@ -143,12 +146,17 @@ def main():
     parser.add_argument("--ip-button", type=int, default=22, help="BCM GPIO number for the IP button")
     parser.add_argument("--no-ip-button", action="store_true", help="Disable the physical IP button")
     parser.add_argument("--network-interface", default="wlan0", help="Network interface for the IP view")
+    parser.add_argument("--audio-device", default="plughw:CARD=Device,DEV=0", help="ALSA playback device")
     parser.add_argument("--preview-dir", type=Path, help="Save UI PNGs instead of opening hardware")
     args = parser.parse_args()
+    if not args.preview_dir and os.geteuid() == 0:
+        parser.error("Bitte als normaler Benutzer ohne sudo starten; GUI und Webinterface teilen dieselbe Datenbank.")
 
     pygame.font.init()
     touch = None
     ip_button = None
+    audio = None
+    store = None
     fd = None
     clock = TimeConfirmation()
     try:
@@ -169,12 +177,67 @@ def main():
             except Exception as exc:
                 # The clock and touch UI must still work if a GPIO is unavailable.
                 print(f"WARNING: IP button unavailable: {exc}", flush=True)
-        print(f"MedClock V0.1 UI prototype: {args.device}, {touch.name}")
-        print("No real reminders. Ctrl+C ends the prototype.")
+        print(f"MedClock V0.2: {args.device}, {touch.name}")
+        print("Experimental reminder prototype. Ctrl+C ends the program.")
+        try:
+            store = Store()
+            audio = AlarmAudio(data_dir(), args.audio_device)
+        except (OSError, sqlite3.Error) as exc:
+            print(f"WARNING: Initialization failed: {exc}", flush=True)
+            if store is None:
+                state.storage_error = True
+        next_scan = 0.0
+        recovered = False
+        acknowledgement_failed = False
 
         previous = None
         while True:
             clock.poll()
+            tick = time.monotonic()
+            if state.action_request and store is not None and clock.confirmed:
+                alarm_id, action = state.action_request
+                state.action_request = None
+                try:
+                    store.resolve(alarm_id, action, time.time())
+                    state.set_alarm(None)
+                    state.storage_error = False
+                    acknowledgement_failed = False
+                except (OSError, sqlite3.Error, RuntimeError) as exc:
+                    state.storage_error = True
+                    acknowledgement_failed = True
+                    print(f"WARNING: Cannot save acknowledgement: {exc}", flush=True)
+                next_scan = 0
+            if tick >= next_scan:
+                next_scan = tick + 1
+                if store is None:
+                    try:
+                        store = Store()
+                    except (OSError, sqlite3.Error):
+                        state.storage_error = True
+                if audio is None and store is not None:
+                    try:
+                        audio = AlarmAudio(store.directory, args.audio_device)
+                    except OSError:
+                        pass
+                if clock.confirmed and store is not None:
+                    try:
+                        wall = time.time()
+                        if not recovered:
+                            store.recover(wall)
+                            recovered = True
+                        alarm, state.next_label, state.missed_today = store.scan(wall)
+                        if state.set_alarm(alarm):
+                            controller.pressed = None
+                        state.storage_error = acknowledgement_failed
+                    except (OSError, sqlite3.Error, ValueError) as exc:
+                        state.storage_error = True
+                        print(f"WARNING: Reminder storage unavailable: {exc}", flush=True)
+            sound_key = state.alarm.id if state.screen == "alarm" and state.alarm else ("test" if state.screen == "test_alarm" else None)
+            if audio is not None:
+                audio.poll(sound_key)
+                state.audio_failed = audio.failed if sound_key is not None else False
+            else:
+                state.audio_failed = sound_key is not None
             tick = time.monotonic()
             if state.expire_ip(tick):
                 controller.pressed = None
@@ -188,11 +251,12 @@ def main():
                     if state.toggle_ip(time.monotonic(), address):
                         controller.pressed = None
             tick = time.monotonic()
-            now = datetime.now()
+            now = datetime.now(ZONE)
             ip_seconds = state.ip_seconds_left(tick)
             current = (state.screen, state.result, controller.pressed,
                        clock.confirmed, now.strftime("%Y-%m-%d %H:%M"),
-                       state.ip_address, ip_seconds)
+                       state.ip_address, ip_seconds, state.alarm, state.alarm_page,
+                       state.next_label, state.missed_today, state.audio_failed, state.storage_error)
             if current != previous:
                 surface = ui.draw(state, now, clock.confirmed, controller.pressed, ip_seconds)
                 write_frame(fd, frame_bytes(surface, stride))
@@ -205,6 +269,8 @@ def main():
         print("\nMedClock stopped.")
     finally:
         clock.close()
+        if audio is not None:
+            audio.stop()
         if ip_button is not None:
             ip_button.close()
         if fd is not None:
