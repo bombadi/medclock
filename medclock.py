@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""MedClock V0.7.1 — on-device reminder and alarm prototype."""
+"""MedClock V0.7.2 — on-device reminder and alarm prototype."""
 
 import argparse
 from datetime import datetime, date, timedelta
@@ -163,7 +163,7 @@ def main():
     parser.add_argument("--volume-up-button", type=int, default=27, help="BCM GPIO of button 1 (louder)")
     parser.add_argument("--volume-down-button", type=int, default=23, help="BCM GPIO of button 2 (quieter)")
     parser.add_argument("--no-volume-buttons", action="store_true", help="Disable physical volume buttons")
-    parser.add_argument("--menu-button", "--setup-button", dest="menu_button", type=int, default=18,
+    parser.add_argument("--menu-button", "--setup-button", dest="menu_button", type=int, default=17,
                         help="BCM GPIO of button 4 (menu)")
     parser.add_argument("--no-menu-button", "--no-setup-button", dest="no_menu_button", action="store_true",
                         help="Use touchscreen menu fallback instead of physical button 4")
@@ -232,7 +232,7 @@ def main():
                     print(f"Lautstärke {delta:+}%: BCM GPIO {pin}", flush=True)
                 except Exception as exc:
                     print(f"WARNING: Volume button GPIO {pin} unavailable: {exc}", flush=True)
-        print(f"MedClock V0.7.1: {args.device}, {touch.name}")
+        print(f"MedClock V0.7.2: {args.device}, {touch.name}")
         print("Experimental reminder prototype. Ctrl+C ends the program.")
         try:
             store = Store()

@@ -2,7 +2,7 @@
 
 Ein eigenständiger Medikamentenwecker mit Raspberry Pi Zero W, 2,8″ Adafruit PiTFT-Touchscreen und WLAN-basierter Zeitsynchronisation (NTP).
 
-**Projektstatus:** V0.7.1 – Hauptbildschirm ohne Menü-Schaltfläche, Taster 3 für Netzwerk, Taster 4 für Menü mit 10 Sekunden Inaktivität. Automatische Konfigurationssicherungen wie V0.7. Hardware-Watchdog bleibt deaktiviert. End-to-End-Tests auf Pi und VPS ausstehend.
+**Projektstatus:** V0.7.2 – GPIO 17 für Taster 4 korrigiert; Hauptbildschirm ohne Menü-Schaltfläche, Taster 3 für Netzwerk, Taster 4 für Menü mit 10 Sekunden Inaktivität. Automatische Konfigurationssicherungen wie V0.7. Hardware-Watchdog bleibt deaktiviert. End-to-End-Tests auf Pi und VPS ausstehend.
 
 **Aktuelle Installation:** siehe [V0.4 – Betriebssicherheit](#v04--betriebssicherheit). **Update bei bereits eingerichteten Diensten:** siehe [V0.7.1 – Taster und Menü](#v071--taster-und-menü) und bei noch nicht installiertem Backup [V0.7 – automatische Backups](#v07--automatische-backups). Optional: [Monitor einrichten und Dashboard aktivieren](monitor/README.md).
 
@@ -359,11 +359,11 @@ Kein Neustart nötig; keine Änderung am Hardware-Watchdog. 20 automatisierte Te
 | 2 | Leiser | 23 |
 | 3 kurz | IP-Adresse für 10 Sekunden anzeigen / schliessen | 22 |
 | 3 3 Sekunden halten | WLAN-Einrichtung nur ohne bestehendes WLAN | 22 |
-| 4 | Menü öffnen / zur Uhr zurück | 18 (Belegung am Gerät prüfen) |
+| 4 | Menü öffnen / zur Uhr zurück | 17 |
 
 Ein langer Druck auf Taster 3 löst **keine** IP-Anzeige aus. Bei aktiviertem WLAN bleibt der lange Druck ohne Funktion (ein fehlendes Internet allein reicht nicht). Die Menü-Schaltfläche auf dem normalen Grundbildschirm entfällt; Zeit und Erinnerungsstatus werden grösser dargestellt. Die Schaltfläche für verpasste Erinnerungen bleibt erhalten. Nach zehn Sekunden ohne Bedienung verlassen das Menü und seine Unterseiten automatisch die Ansicht. Jeder gültige Tastendruck bzw. Touch-Vorgang setzt die Frist neu. Echte Alarm- und Nachbestätigungsdialoge sowie die WLAN-Einrichtung werden nicht durch den Menü-Timer beendet. Ein Testalarm endet hingegen mit der Rückkehr zur Uhr.
 
-GPIO 18 ist die bisherige Startbelegung von Taster 4. Falls dieser GPIO nicht geöffnet werden kann, erscheint ausnahmsweise ein Touch-Menüknopf, damit die Bedienung weiterhin möglich ist. Mit `--menu-button BCM_NUMMER` kann die Belegung angepasst werden; `--no-menu-button` aktiviert bewusst den Touch-Ersatz. Die bisherigen CLI-Argumente `--setup-button` und `--no-setup-button` sind als Aliasse für die physische vierte Taste erhalten; Taster 3 wird weiterhin durch `--ip-button` konfiguriert.
+Seit V0.7.2 verwendet Taster 4 BCM GPIO 17 (vorher fälschlicherweise 18). Die [Adafruit-Dokumentation](https://learn.adafruit.com/adafruit-2-8-pitft-capacitive-touch?view=all#python-button-inputs-with-blinka) verwendet die GPIOs 17, 22, 23 und 27 für die Taster; GPIO 18 ist für die Hintergrundbeleuchtung vorgesehen. Falls dieser GPIO nicht geöffnet werden kann, erscheint ausnahmsweise ein Touch-Menüknopf, damit die Bedienung weiterhin möglich ist. Mit `--menu-button BCM_NUMMER` kann die Belegung angepasst werden; `--no-menu-button` aktiviert bewusst den Touch-Ersatz. Die bisherigen CLI-Argumente `--setup-button` und `--no-setup-button` sind als Aliasse für die physische vierte Taste erhalten; Taster 3 wird weiterhin durch `--ip-button` konfiguriert.
 
 Update von **bereits installiertem V0.7** auf dem Pi (kein VPS-Update):
 
@@ -631,6 +631,7 @@ V0.4 wurde mit zehn automatisierten Tests, Python-Syntaxprüfung, Bash-Syntaxpr�
 - **V0.6.1** WLAN-Recovery nur bei fehlendem WLAN (damals Taster 4, seit V0.7.1 Taster 3), manuelle Bildschirmtastatur und direkt im LAN verwaltbare WLAN-Profile. Kein Hotspot nötig für die manuelle TFT-Einrichtung.
 - **V0.7** automatische Konfigurationsbackups (letzte fünf auf dem VPS), Vorschau und lokal bestätigter Restore; manueller Backup-Knopf.
 - **V0.7.1** Netzwerkfunktionen auf Taster 3, physisches Menü auf Taster 4, automatischer Menü-Timeout und grössere Uhr.
+- **V0.7.2** Korrektur der physischen Menütaste auf BCM GPIO 17.
 - **V1.0** Dauertest und Fehlersimulation. Keine Batterie, kein Nachtmodus.
 
 ## V0.3: Zehn Alarmtöne und Lautstärke
@@ -659,7 +660,7 @@ Die physischen Taster in der beim Anwender verwendeten Einbaulage:
 | 1 | Lauter (+10 Prozentpunkte) | 27 |
 | 2 | Leiser (−10 Prozentpunkte) | 23 |
 | 3 | Kurz: IP 10 Sekunden; lang (3 s): WLAN-Einrichtung ohne Verbindung | 22 (bestätigt) |
-| 4 | Menü öffnen/schliessen, 10 s Inaktivität | 18 (zu prüfen) |
+| 4 | Menü öffnen/schliessen, 10 s Inaktivität | 17 |
 
 GPIO 22 für Taster 3 wurde am Gerät bestätigt. Der Anwender bestätigte die Änderung der gespeicherten Lautstärke über die physischen Taster in 10-Prozentpunkt-Schritten. Bei abweichender Belegung können die Pins mit `--volume-up-button <GPIO>` und `--volume-down-button <GPIO>` geändert werden. `--no-volume-buttons` deaktiviert beide. Seit V0.4.2 wird die Lautstärke auch bei verpassten Erinnerungen für drei Sekunden auf der Uhr bzw. beim laufenden Alarm angezeigt, direkt gespeichert und im Ruhezustand kurz vorgespielt. Ein aktiver Alarm wird durch die Taster nicht beendet.
 
