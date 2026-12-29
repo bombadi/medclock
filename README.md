@@ -2,7 +2,7 @@
 
 Ein eigenständiger Medikamentenwecker mit Raspberry Pi Zero W, 2,8″ Adafruit PiTFT-Touchscreen und WLAN-basierter Zeitsynchronisation (NTP).
 
-**Projektstatus:** Hardware-Inbetriebnahme. Der kapazitive PiTFT-Treiber und das Touch-Eingabegerät wurden erkannt. Der Grafiktest ist bereit, aber noch auf dem Zielgerät zu bestätigen. Die eigentliche Wecker-Applikation ist noch nicht implementiert.
+**Projektstatus:** Hardware-Inbetriebnahme. Der kapazitive PiTFT-Treiber und das Touch-Eingabegerät wurden erkannt. Die direkte RGB565-Grafikausgabe auf dem Zielgerät wurde erfolgreich bestätigt (inklusive Orientierungsmarkierungen). Die eigentliche Wecker-Applikation ist noch nicht implementiert.
 
 ## Ziel
 
@@ -214,7 +214,7 @@ sudo /usr/bin/python3 display_test.py
 
 Bei einem bestehenden Checkout statt `git clone` einfach `git pull` ausführen. Der Test endet standardmässig nach 30 Sekunden (oder per Ctrl+C). Mit `--seconds 0` läuft er bis zum Abbruch.
 
-Das Programm ist erst ein visueller Hardwaretest, keine Alarm-Applikation. Die Ausführung auf der Zielhardware steht noch aus.
+Das Programm ist erst ein visueller Hardwaretest, keine Alarm-Applikation. Der Anwender hat die erfolgreiche Darstellung inklusive Eckmarkierungen auf der Zielhardware bestätigt. Die Touch-Koordinaten sind separat zu prüfen.
 
 ## Phase 2: WLAN und NTP (geplant)
 
@@ -271,7 +271,7 @@ Erfasste Bestätigungen sind Benutzerangaben und kein Nachweis der tatsächliche
 - [x] Touch-Eingabegerät erkannt
 - [ ] Touch-Koordinaten testen und ggf. kalibrieren
 - [x] Pygame-Grafiktest erstellt
-- [ ] Pygame-Grafiktest auf Zielhardware erfolgreich ausführen
+- [x] Pygame-Grafiktest auf Zielhardware erfolgreich ausgeführt
 - [ ] NTP integrieren und Verhalten nach Neustart und Netzverlust prüfen
 - [ ] Akustischen Alarm testen
 - [ ] MVP implementieren
