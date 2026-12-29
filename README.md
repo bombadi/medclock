@@ -2,7 +2,7 @@
 
 Ein eigenständiger Medikamentenwecker mit Raspberry Pi Zero W, 2,8″ Adafruit PiTFT-Touchscreen und WLAN-basierter Zeitsynchronisation (NTP).
 
-****Projektstatus:** Hardwaretests für Display, Touch, IP-Taster und USB-Audio bestätigt. V0.2 mit täglicher Medikamentenplanung, gruppierten Erinnerungen, Signalton und lokalem Webinterface implementiert; End-to-End-Test auf dem Zielgerät ausstehend.
+**Projektstatus:** Hardwaretests für Display, Touch, IP-Taster und USB-Audio bestätigt. V0.2 mit täglicher Medikamentenplanung, gruppierten Erinnerungen, Signalton und lokalem Webinterface implementiert; End-to-End-Test auf dem Zielgerät ausstehend.
 
 ## Ziel
 
