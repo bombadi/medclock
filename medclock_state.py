@@ -1,6 +1,7 @@
 """Pure navigation and hit targets for MedClock V0.1 (UI prototype)."""
 
 from dataclasses import dataclass
+from math import ceil
 
 
 @dataclass(frozen=True)
@@ -31,6 +32,7 @@ BUTTONS = {
     ),
     "result": (Button("home", "Zur Uhr", (12, 177, 296, 52), True),),
     "time_status": (Button("menu", "Zurück", (12, 177, 296, 52), True),),
+    "ip": (),
 }
 
 
@@ -38,6 +40,8 @@ BUTTONS = {
 class AppState:
     screen: str = "home"
     result: str = ""
+    ip_address: str = ""
+    ip_until: float = 0.0
 
     def buttons(self):
         return BUTTONS[self.screen]
@@ -57,3 +61,29 @@ class AppState:
         else:
             self.screen = action
         return True
+
+    def toggle_ip(self, now, address=""):
+        """Show IP for ten seconds or return immediately to the clock.
+
+        Never interrupt an active alarm or its acknowledgement screen.
+        """
+        if self.screen == "ip":
+            self.screen = "home"
+            self.ip_until = 0.0
+            return True
+        if self.screen not in ("home", "menu", "time_status"):
+            return False
+        self.ip_address = address
+        self.ip_until = now + 10.0
+        self.screen = "ip"
+        return True
+
+    def expire_ip(self, now):
+        if self.screen == "ip" and now >= self.ip_until:
+            self.screen = "home"
+            self.ip_until = 0.0
+            return True
+        return False
+
+    def ip_seconds_left(self, now):
+        return max(0, ceil(self.ip_until - now)) if self.screen == "ip" else 0
