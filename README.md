@@ -2,7 +2,7 @@
 
 Ein eigenständiger Medikamentenwecker mit Raspberry Pi Zero W, 2,8″ Adafruit PiTFT-Touchscreen und WLAN-basierter Zeitsynchronisation (NTP).
 
-**Projektstatus:** Hardware-Inbetriebnahme. Der kapazitive PiTFT-Treiber und das Touch-Eingabegerät wurden erkannt. RGB565-Grafikausgabe und interaktiver Touch-Test inklusive Koordinatentransformation wurden auf dem Zielgerät erfolgreich bestätigt. Die eigentliche Wecker-Applikation ist noch nicht implementiert.
+**Projektstatus:** Hardware-Inbetriebnahme. Der kapazitive PiTFT-Treiber und das Touch-Eingabegerät wurden erkannt. RGB565-Grafikausgabe und interaktiver Touch-Test inklusive Koordinatentransformation wurden auf dem Zielgerät erfolgreich bestätigt. V0.1 der seniorenfreundlichen Oberfläche ist implementiert; der praktische Test der neuen Oberfläche sowie die echte Alarmplanung stehen noch aus.
 
 ## Ziel
 
@@ -231,6 +231,36 @@ Auf dem Display nacheinander die vier Eckfelder (OL, OR, UL, UR) und MITTE berü
 
 Die Transformation wurde mit den gemeldeten Rohwerten rechnerisch sowie auf dem Pi durch den Anwender praktisch bestätigt. Der interaktive Touch-Test funktioniert einwandfrei.
 
+## V0.1: Seniorenfreundlicher GUI-Prototyp
+
+MedClock verwendet anschliessend an die bestätigten Hardwaretests eine bewusst minimalistische Oberfläche: sehr grosse Uhrzeit, hoher Kontrast, grossflächige Buttons und wenige Bedienelemente. Die Buttons reagieren erst, wenn der Finger auf dem gewählten Feld losgelassen wird; ein Verlassen des Feldes vor dem Loslassen bricht die Aktion ab.
+
+| Datei | Funktion |
+| --- | --- |
+| `medclock.py` | Hauptprogramm, Touch-Controller, Zeitstatus und direkter Framebuffer |
+| `medclock_ui.py` | Grafische Oberfläche (Pygame-Software-Surfaces in RGB565) |
+| `medclock_state.py` | Navigation und Touch-Ziele |
+| `display_test.py`, `touch_test.py` | Hardwaretests und vorläufig wiederverwendete Hardware-Helfer |
+
+```bash
+cd ~/medclock
+git pull
+sudo apt install -y python3-pygame python3-evdev
+sudo /usr/bin/python3 medclock.py
+```
+
+Die Hauptansicht zeigt die Uhrzeit, das Datum (bei bestätigter Zeitbasis) und den Status „Keine Erinnerung eingerichtet“. Im Menü können über **Testalarm** die Alarmansicht und die beiden Test-Aktionen getestet werden. Unter **Zeitstatus** kann geprüft werden, ob seit dem Start eine gültige Internetzeit bestätigt wurde. Das Programm läuft bis Ctrl+C.
+
+**Wichtig:** Dieser Prototyp plant keine echten Erinnerungen, spielt keinen Alarmton ab, protokolliert keine Einnahmen und programmiert kein WLAN. „Eingenommen“ und „Später“ dienen ausschliesslich als Navigationstests. Für einen echten Medikamentenwecker sind weitere Implementierung und Validierung erforderlich.
+
+Optional können Vorschau-PNGs auf einem System mit Pygame erstellt werden:
+
+```bash
+/usr/bin/python3 medclock.py --preview-dir previews
+```
+
+Python-Syntax, Navigationslogik, Touch-Flächengrössen und simulierte Touch-Release-/Abbruchereignisse wurden geprüft. Die neue Oberfläche ist noch auf dem Raspberry Pi zu verifizieren.
+
 ## Phase 2: WLAN und NTP (geplant)
 
 Das RTC-Modul entfällt aus Platzgründen. Der Raspberry Pi bleibt im WLAN und nutzt die Internet-Zeit.
@@ -262,7 +292,7 @@ Zielzustand: `System clock synchronized: yes` und `NTP service: active`.
 | Tagesübersicht | Geplante, bestätigte und verpasste Erinnerungen |
 | Einstellungen | Alarmzeit, Wochentage, Uhrzeit und weitere Geräteoptionen |
 
-Designziel: klare, kontrastreiche Oberfläche mit grossen Touch-Zielen, gut lesbaren Schriften und maximal 320 × 240 Pixel im Querformat.
+Designziel: minimalistisch und besonders seniorenfreundlich. Eine klare, kontrastreiche Oberfläche mit grossen Touch-Zielen, gut lesbaren Schriften, wenigen Aktionen pro Ansicht und 320 × 240 Pixel im Querformat. Die Hauptansicht zeigt eine sehr grosse Uhrzeit und nur einen Menü-Button. Bei Alarmen sind Beschriftungen wichtiger als Icons oder Farben allein.
 
 ### Funktionsumfang
 
@@ -291,7 +321,9 @@ Erfasste Bestätigungen sind Benutzerangaben und kein Nachweis der tatsächliche
 - [x] Pygame-Grafiktest auf Zielhardware erfolgreich ausgeführt
 - [ ] NTP integrieren und Verhalten nach Neustart und Netzverlust prüfen
 - [ ] Akustischen Alarm testen
-- [ ] MVP implementieren
+- [x] V0.1 GUI-Prototyp mit Uhr, Menü, Testalarm und Zeitstatus implementieren
+- [ ] V0.1 GUI-Prototyp auf dem Pi verifizieren
+- [ ] Echte Alarmplanung, Signalton, Erinnerungsverwaltung und persistente Bestätigungen implementieren
 - [ ] Neustart, Stromausfall, verpasste Alarme und Zeitumstellungen testen
 - [ ] WLAN-Wiederverbindung und Verhalten bei Internet-Ausfall verifizieren
 - [ ] Optional Read-only-Root-Dateisystem mit separatem beschreibbarem Datenbereich evaluieren
