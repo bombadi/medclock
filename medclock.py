@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""MedClock V0.4.2 — on-device reminder and alarm prototype."""
+"""MedClock V0.4.3 — on-device reminder and alarm prototype."""
 
 import argparse
 from datetime import datetime
@@ -205,7 +205,7 @@ def main():
                     print(f"Lautstärke {delta:+}%: BCM GPIO {pin}", flush=True)
                 except Exception as exc:
                     print(f"WARNING: Volume button GPIO {pin} unavailable: {exc}", flush=True)
-        print(f"MedClock V0.4.2: {args.device}, {touch.name}")
+        print(f"MedClock V0.4.3: {args.device}, {touch.name}")
         print("Experimental reminder prototype. Ctrl+C ends the program.")
         try:
             store = Store()
@@ -241,7 +241,10 @@ def main():
                 state.action_request = None
                 try:
                     store.resolve(alarm_id, action, time.time())
-                    state.set_alarm(None)
+                    if action == "confirm_missed":
+                        state.finish_review()
+                    else:
+                        state.set_alarm(None)
                     state.storage_error = False
                     acknowledgement_failed = False
                 except (OSError, sqlite3.Error, RuntimeError) as exc:
@@ -255,6 +258,20 @@ def main():
             if state.volume_request:
                 delta, state.volume_request = state.volume_request, 0
                 change_volume(delta)
+            if state.review_request is not None:
+                try:
+                    if store is None:
+                        raise RuntimeError("Speicher nicht verfügbar")
+                    if state.review_request == 0:
+                        review = store.missed_alarm(day=datetime.now(ZONE).date().isoformat())
+                    else:
+                        review = store.missed_alarm(alarm_id=state.review_request)
+                    state.set_review(review)
+                except (OSError, sqlite3.Error, RuntimeError, ValueError) as exc:
+                    state.finish_review()
+                    state.storage_error = True
+                    print(f"WARNING: Cannot open missed reminder: {exc}", flush=True)
+                next_scan = 0
             if state.history_request is not None:
                 try:
                     if store is None:
@@ -327,7 +344,7 @@ def main():
                        clock.confirmed, now.strftime("%Y-%m-%d %H:%M"),
                        state.ip_address, ip_seconds, state.alarm, state.alarm_page,
                        state.next_label, state.missed_today, state.audio_failed, state.storage_error, state.volume, volume_feedback, state.history_mode, state.history_index,
-                       state.history_pages, state.history_error)
+                       state.history_pages, state.history_error, state.review_alarm, state.review_page)
             if current != previous:
                 surface = ui.draw(state, now, clock.confirmed, controller.pressed, ip_seconds, volume_feedback)
                 write_frame(fd, frame_bytes(surface, stride))

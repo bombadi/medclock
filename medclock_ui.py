@@ -1,7 +1,7 @@
 """Senior-friendly 320x240 MedClock visual prototype, using RGB565."""
 
 from display_test import HEIGHT, WIDTH, MASKS, pygame
-from datetime import date
+from datetime import date as CalendarDate
 
 BG = (13, 22, 33)
 TEXT = (245, 249, 252)
@@ -56,12 +56,12 @@ class MedClockUI:
         surface.fill(BG)
 
         if state.screen == "home":
-            date = f"{DAYS[now.weekday()]}, {now:%d.%m.%Y}" if time_confirmed else "Zeit nicht bestätigt"
+            date_label = f"{DAYS[now.weekday()]}, {now:%d.%m.%Y}" if time_confirmed else "Zeit nicht bestätigt"
             if volume_feedback:
                 self.text(surface, "Tonfehler – USB prüfen" if state.audio_failed else f"Lautstärke: {state.volume} %",
                           (160, 20), 27 if state.audio_failed else 31, WARNING if state.audio_failed else ACCENT)
             else:
-                self.text(surface, date, (160, 20), 31 if time_confirmed else 23,
+                self.text(surface, date_label, (160, 20), 31 if time_confirmed else 23,
                           SECONDARY if time_confirmed else WARNING)
             self.text(surface, now.strftime("%H:%M") if time_confirmed else "--:--",
                       (160, 76), 94)
@@ -103,10 +103,11 @@ class MedClockUI:
             else:
                 labels = {"missed": "Verpasst", "confirmed": "Bestätigt", "pending": "Offen", "snoozed": "Verschoben"}
                 color = WARNING if page.status == "missed" else (ACCENT if page.status == "confirmed" else TEXT)
-                header = f"Lautstärke: {state.volume} %" if volume_feedback else f"{labels.get(page.status, page.status)}  ({state.history_index + 1}/{len(state.history_pages)})"
+                label = "Nachtr. bestätigt" if page.confirmed_late else labels.get(page.status, page.status)
+                header = f"Lautstärke: {state.volume} %" if volume_feedback else f"{label}  ({state.history_index + 1}/{len(state.history_pages)})"
                 self.text(surface, header, (160, 15), 27, ACCENT if volume_feedback else color)
                 try:
-                    day = date.fromisoformat(page.day).strftime("%d.%m.%Y")
+                    day = CalendarDate.fromisoformat(page.day).strftime("%d.%m.%Y")
                 except ValueError:
                     day = page.day
                 self.text(surface, f"{day}  {page.hhmm}", (160, 43), 27, SECONDARY)
@@ -114,16 +115,26 @@ class MedClockUI:
                 for name, y in zip(page.names, positions.get(len(page.names), ())):
                     self.text(surface, name, (160, y), 31 if len(page.names) < 3 else 23)
 
-        elif state.screen == "alarm":
-            header = f"Erinnerung {state.alarm.hhmm}"
+        elif state.screen in ("alarm", "missed_alarm"):
+            missed = state.screen == "missed_alarm"
+            alarm = state.review_alarm if missed else state.alarm
+            page = state.review_page if missed else state.alarm_page
+            if missed:
+                try:
+                    day = CalendarDate.fromisoformat(alarm.day).strftime("%d.%m.")
+                except ValueError:
+                    day = alarm.day
+                header = f"Verpasst {day} {alarm.hhmm}"
+            else:
+                header = f"Erinnerung {alarm.hhmm}"
             if state.storage_error:
                 header = "Speicherfehler – erneut versuchen"
             elif state.audio_failed:
-                header = f"{state.alarm.hhmm} – Tonfehler"
+                header = f"{alarm.hhmm} – Tonfehler"
             elif volume_feedback:
-                header = f"{state.alarm.hhmm} – Ton {state.volume}%"
+                header = f"{alarm.hhmm} – Ton {state.volume}%"
             elif state.page_count() > 1:
-                header += f"  ({state.alarm_page + 1}/{state.page_count()})"
+                header += f"  ({page + 1}/{state.page_count()})"
             self.text(surface, header, (160, 15), 27, WARNING)
             names = state.visible_names()
             layouts = {

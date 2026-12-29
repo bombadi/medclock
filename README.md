@@ -2,9 +2,9 @@
 
 Ein eigenständiger Medikamentenwecker mit Raspberry Pi Zero W, 2,8″ Adafruit PiTFT-Touchscreen und WLAN-basierter Zeitsynchronisation (NTP).
 
-**Projektstatus:** V0.4.2 – hörbare Lautstärke-Rückmeldung, direkt antippbare verpasste Erinnerungen und aufgeräumtes Menü implementiert. V0.4.1: GUI und Webserver unter systemd auf dem Pi erfolgreich gestartet; Hardware-Watchdog vorerst deaktiviert. Die Lautstärketaster ändern auf dem Pi nach Anwenderbestätigung die gespeicherte Lautstärke in 10-Prozentpunkt-Schritten. V0.4.2: 13 automatisierte Tests bestanden; Anzeige und Tonausgabe noch auf dem Pi prüfen.
+**Projektstatus:** V0.4.3 – Verlaufsfehler korrigiert, verpasste Erinnerungen direkt in der Erinnerungsansicht mit nachträglicher Bestätigung, vereinfachtes Menü ohne Zeitstatus. V0.4.1: GUI und Webserver unter systemd auf dem Pi gestartet; Hardware-Watchdog vorerst deaktiviert. Lautstärketaster ändern die gespeicherte Lautstärke in 10-Prozentpunkt-Schritten. 16 automatisierte Tests bestanden; V0.4.3 auf dem Pi noch zu prüfen.
 
-**Aktuelle Installation:** siehe [V0.4 – Betriebssicherheit](#v04--betriebssicherheit). **Update bei bereits eingerichteten Diensten:** siehe V0.4.2.
+**Aktuelle Installation:** siehe [V0.4 – Betriebssicherheit](#v04--betriebssicherheit). **Update bei bereits eingerichteten Diensten:** siehe V0.4.3.
 
 ## Ziel
 
@@ -315,7 +315,27 @@ alsamixer -c 0
 
 Für den späteren Alarm sollte die Applikation das USB-Audiogerät über seine Karte-ID ansprechen (nicht ausschliesslich über eine wechselnde Kartennummer). Der integrierte Alarmton mit Start, Stopp, Wiederholung und Lautstärke ist seit V0.3 implementiert.
 
-## V0.4.2 – Lautstärke und Erinnerungsverlauf
+## V0.4.3 – Verpasste Erinnerungen nachträglich bestätigen
+
+- Tippen auf **Verpasst: n** öffnet direkt die aktuellste noch unbestätigte verpasste Gruppe von heute in derselben Ansicht wie eine aktuelle Erinnerung. Die ursprüngliche Uhrzeit und das Datum werden angezeigt; grosse Gruppen werden wie bei regulären Alarmen seitenweise dargestellt.
+- **Eingenommen** ist eine ausdrückliche nachträgliche Bestätigung einer bereits erfolgten Einnahme. Sie ändert den SQLite-Status zu `confirmed`, speichert den tatsächlichen Bestätigungszeitpunkt und kennzeichnet den Eintrag zusätzlich über `confirmed_late=1`. Die ursprüngliche Alarmzeit bleibt erhalten. Es gibt keine automatische Bestätigung oder Aufforderung, einen verpassten Termin nachzuholen.
+- **Zurück** lässt den Termin unverändert. Ein blosses Öffnen löst keinen Alarmton aus. Eine neu fällige reguläre Erinnerung behält Vorrang.
+- **Verlauf** zeigt die letzten 30 Gruppen, inklusive älterer verpasster Termine. Bei einem verpassten Eintrag öffnet **Öffnen** dieselbe Erinnerungsansicht zur optionalen Bestätigung. Nachträgliche Bestätigungen sind auch im Webinterface gekennzeichnet.
+- Fehler bei der Datumsformatierung in der Verlaufsansicht korrigiert. Menü: **Verlauf**, **Ton & Lautstärke**, **Zur Uhr**. Der separate Zeitstatus entfällt; Warnung bei nicht bestätigter Uhrzeit bleibt auf dem Grundbildschirm.
+
+### Update
+
+```bash
+cd ~/medclock
+git pull --ff-only
+sync
+python3 -m unittest -v test_medclock
+sudo systemctl restart medclock medclock-web
+```
+
+Die Datenbank migriert bestehende Einträge automatisch und nichtdestruktiv beim Start (neue Spalte `confirmed_late` mit Standardwert 0). Kein erneutes Installationsskript und kein Neustart des Pi nötig. Die Hardware-Watchdog-Konfiguration bleibt unverändert. 16 automatisierte Tests erfolgreich, darunter die beiden tatsächlichen Rendering-Codepfade mit simulierten Pygame-Oberflächen, Datenbankmigration, Bestätigung und Priorität eines neuen Alarms. Die Darstellung und Touch-Bedienung müssen am Pi geprüft werden.
+
+## V0.4.2 – Lautstärke und Erinnerungsverlauf (historischer Stand)
 
 - Physische Taster 1 und 2 speichern die Lautstärke in 10-Prozentpunkt-Schritten. Beim Verstellen erscheint die Lautstärke drei Sekunden lang in der Kopfzeile, auch wenn Erinnerungen verpasst wurden. Im Ruhezustand wird der aktuelle Alarmton einmal kurz mit der neuen Lautstärke abgespielt; laufende Medikamentenerinnerungen haben immer Vorrang.
 - Auf dem Grundbildschirm wird „Verpasst: n“ als grosse gelbe Schaltfläche angezeigt. Antippen öffnet die Details aller heute verpassten Gruppen mit Datum, Uhrzeit und Medikamentennamen; „Vorher“ und „Weiter“ blättern bei Bedarf. Das Anschauen verändert den Einnahmestatus nicht.

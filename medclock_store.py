@@ -76,9 +76,15 @@ class Store:
                     scheduled_at INTEGER NOT NULL, names_json TEXT NOT NULL,
                     status TEXT NOT NULL CHECK(status IN ('pending','snoozed','confirmed','missed')),
                     snooze_until REAL, resolved_at REAL,
+                    confirmed_late INTEGER NOT NULL DEFAULT 0 CHECK(confirmed_late IN (0,1)),
                     UNIQUE(day, hhmm)
                 );
             """)
+            # Serialize the migration even if GUI and web start simultaneously.
+            db.execute("BEGIN IMMEDIATE")
+            columns = {row["name"] for row in db.execute("PRAGMA table_info(occurrences)")}
+            if "confirmed_late" not in columns:
+                db.execute("ALTER TABLE occurrences ADD COLUMN confirmed_late INTEGER NOT NULL DEFAULT 0 CHECK(confirmed_late IN (0,1))")
             db.execute("INSERT OR IGNORE INTO audio_settings(id,tone,volume) VALUES(1,?,?)", (DEFAULT_TONE, DEFAULT_VOLUME))
 
     @contextmanager
@@ -216,11 +222,33 @@ class Store:
                 active["id"], active["day"], active["hhmm"], tuple(json.loads(active["names_json"])), active["status"])
             return alarm, next_label, missed
 
+    def missed_alarm(self, day=None, alarm_id=None):
+        conditions, values = ["status='missed'"], []
+        if day is not None:
+            conditions.append("day=?")
+            values.append(day)
+        if alarm_id is not None:
+            conditions.append("id=?")
+            values.append(alarm_id)
+        with self.connection() as db:
+            row = db.execute("SELECT * FROM occurrences WHERE " + " AND ".join(conditions) +
+                             " ORDER BY scheduled_at DESC,id DESC LIMIT 1", values).fetchone()
+            if row is None:
+                return None
+            return Alarm(row["id"], row["day"], row["hhmm"],
+                         tuple(json.loads(row["names_json"])), row["status"])
+
     def resolve(self, alarm_id, action, now):
         with self.connection() as db:
             if action == "confirm":
                 result = db.execute("""UPDATE occurrences SET status='confirmed',resolved_at=?,snooze_until=NULL
                     WHERE id=? AND status IN ('pending','snoozed')""", (now, alarm_id))
+            elif action == "confirm_missed":
+                # User reports an intake retrospectively, not an automatic
+                # instruction to take a missed dose. Keep scheduled_at and
+                # explicitly record that the confirmation was late.
+                result = db.execute("""UPDATE occurrences SET status='confirmed',confirmed_late=1,
+                    resolved_at=?,snooze_until=NULL WHERE id=? AND status='missed'""", (now, alarm_id))
             elif action == "snooze":
                 result = db.execute("""UPDATE occurrences SET status='snoozed',snooze_until=?
                     WHERE id=? AND status IN ('pending','snoozed')""", (now + SNOOZE_SECONDS, alarm_id))

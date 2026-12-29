@@ -25,10 +25,9 @@ class Button:
 BUTTONS = {
     "home": (Button("menu", "Menü", (12, 177, 296, 52), True),),
     "menu": (
-        Button("history_all", "Verlauf", (12, 43, 296, 44), True),
-        Button("volume", "Ton & Lautstärke", (12, 90, 296, 44)),
-        Button("time_status", "Zeitstatus", (12, 137, 296, 44)),
-        Button("home", "Zur Uhr", (12, 184, 296, 45)),
+        Button("history_all", "Verlauf", (12, 49, 296, 52), True),
+        Button("volume", "Ton & Lautstärke", (12, 112, 296, 52)),
+        Button("home", "Zur Uhr", (12, 175, 296, 54)),
     ),
     "volume": (
         Button("volume_down", "Leiser −", (12, 67, 144, 49)),
@@ -51,6 +50,8 @@ class HistoryPage:
     hhmm: str
     status: str
     names: tuple
+    occurrence_id: int = 0
+    confirmed_late: bool = False
 
 
 @dataclass
@@ -78,11 +79,15 @@ class AppState:
     history_pages: tuple = ()
     history_index: int = 0
     history_error: bool = False
+    review_request: object = None
+    review_alarm: object = None
+    review_page: int = 0
+    review_return: str = "home"
 
     def buttons(self):
         if self.screen == "home" and self.missed_today and not self.storage_error:
             subtitle = f"Nächste: {self.next_label}" if self.next_label else "Details anzeigen"
-            return (Button("history_missed", f"Verpasst: {self.missed_today}", (12, 121, 296, 52),
+            return (Button("review_latest", f"Verpasst: {self.missed_today}", (12, 121, 296, 52),
                            warning=True, subtitle=subtitle),) + BUTTONS["home"]
         if self.screen == "history":
             buttons = []
@@ -90,8 +95,21 @@ class AppState:
                 buttons.append(Button("history_prev", "Vorher", (12, 123, 144, 46)))
             if self.history_index + 1 < len(self.history_pages):
                 buttons.append(Button("history_next", "Weiter", (164, 123, 144, 46), True))
-            buttons.append(Button("history_back", "Zurück", (12, 177, 296, 52), True))
+            page = self.history_page()
+            if page is not None and page.status == "missed" and page.occurrence_id:
+                buttons.append(Button("history_back", "Zurück", (12, 177, 144, 52)))
+                buttons.append(Button("review_selected", "Öffnen", (164, 177, 144, 52), True))
+            else:
+                buttons.append(Button("history_back", "Zurück", (12, 177, 296, 52), True))
             return tuple(buttons)
+        if self.screen == "missed_alarm":
+            if self.review_alarm is None:
+                return ()
+            if self.review_page + 1 < self.page_count():
+                primary = Button("review_next", f"Weiter ({self.review_page + 2}/{self.page_count()})", (12, 112, 296, 53), True)
+            else:
+                primary = Button("review_confirm", "Eingenommen", (12, 112, 296, 53), True)
+            return (primary, Button("review_back", "Zurück", (12, 176, 296, 53)))
         if self.screen == "alarm":
             if self.alarm_page + 1 < self.page_count():
                 primary = Button("alarm_next", f"Weiter ({self.alarm_page + 2}/{self.page_count()})", (12, 112, 296, 53), True)
@@ -105,7 +123,8 @@ class AppState:
         for row in rows:
             names = tuple(row["names"])
             for start in range(0, max(1, len(names)), 3):
-                pages.append(HistoryPage(row["day"], row["hhmm"], row["status"], names[start:start + 3]))
+                pages.append(HistoryPage(row["day"], row["hhmm"], row["status"], names[start:start + 3],
+                                         row.get("id", 0), bool(row.get("confirmed_late", False))))
         self.history_pages = tuple(pages)
         self.history_index = 0
         self.history_error = error
@@ -113,6 +132,26 @@ class AppState:
 
     def history_page(self):
         return self.history_pages[self.history_index] if self.history_pages else None
+
+    def set_review(self, alarm):
+        self.review_request = None
+        if alarm is None or alarm.status != "missed":
+            self.finish_review()
+            return
+        self.review_alarm = alarm
+        self.review_page = 0
+        self.volume_preview_until = 0
+        self.screen = "missed_alarm"
+
+    def finish_review(self):
+        self.review_alarm = None
+        self.review_request = None
+        self.review_page = 0
+        self.action_request = None
+        self.screen = self.review_return
+        if self.screen == "history":
+            # Reload to display a possible late confirmation.
+            self.history_request = self.history_mode
 
     def volume_changed(self, tone, volume, tick):
         self.alarm_tone, self.volume = tone, volume
@@ -132,10 +171,12 @@ class AppState:
         return None
 
     def page_count(self):
-        return max(1, (len(self.alarm.names) + 3) // 4) if self.alarm else 1
+        alarm = self.review_alarm if self.screen == "missed_alarm" else self.alarm
+        return max(1, (len(alarm.names) + 3) // 4) if alarm else 1
 
     def visible_names(self):
-        return self.alarm.names[self.alarm_page * 4:self.alarm_page * 4 + 4] if self.alarm else ()
+        alarm, page = (self.review_alarm, self.review_page) if self.screen == "missed_alarm" else (self.alarm, self.alarm_page)
+        return alarm.names[page * 4:page * 4 + 4] if alarm else ()
 
     def set_alarm(self, alarm):
         old_id = self.alarm.id if self.alarm else None
@@ -149,6 +190,9 @@ class AppState:
                 self.action_request = None
                 self.volume_preview_until = 0
                 self.history_request = None
+                self.review_request = None
+                self.review_alarm = None
+                self.review_page = 0
                 return True
         elif self.screen == "alarm":
             self.screen = "home"
@@ -164,9 +208,18 @@ class AppState:
         # Never dispatch actions that are not visible on the current screen.
         if not any(button.action == action for button in self.buttons()):
             return False
-        if action in ("history_all", "history_missed"):
+        if action in ("review_latest", "review_selected"):
+            self.review_return = self.screen
+            self.review_request = 0 if action == "review_latest" else self.history_page().occurrence_id
+        elif action == "review_next":
+            self.review_page += 1
+        elif action == "review_confirm":
+            self.action_request = (self.review_alarm.id, "confirm_missed")
+        elif action == "review_back":
+            self.finish_review()
+        elif action == "history_all":
             self.history_return = self.screen
-            self.history_mode = "missed" if action == "history_missed" else "all"
+            self.history_mode = "all"
             self.set_history(())
             self.history_request = self.history_mode
             self.screen = "history"

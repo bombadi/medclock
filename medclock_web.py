@@ -74,7 +74,7 @@ button,.button{font:inherit;font-weight:700;min-height:44px;border:0;border-radi
 {% set states={'confirmed':'Bestätigt','pending':'Offen','snoozed':'Verschoben','missed':'Verpasst'} %}
 {% for r in history %}<div class="item">
 <div class="time">{{ r.hhmm }}</div><div class="details"><strong>{{ r.names|join(', ') }}</strong>
-<div class="muted">{{ r.day }} · {{ states.get(r.status,r.status) }}</div></div></div>
+<div class="muted">{{ r.day }} · {{ "Nachträglich bestätigt" if r.confirmed_late else states.get(r.status,r.status) }}</div></div></div>
 {% else %}<p class="muted">Noch keine Einträge.</p>{% endfor %}
 </section></main><script src="{{ url_for(\'tone_script\') }}"></script></body></html>"""
 

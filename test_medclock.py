@@ -147,9 +147,10 @@ class MedClockTests(unittest.TestCase):
             self.assertEqual(s.history(status="confirmed"), [])
             self.assertEqual(s.history(day="2026-12-28"), [])
             state = AppState(missed_today=1, next_label="18:00")
-            self.assertEqual(state.button_at((150, 146)), "history_missed")
-            self.assertTrue(state.activate("history_missed"))
-            self.assertEqual(state.history_request, "missed")
+            self.assertEqual(state.button_at((150, 146)), "review_latest")
+            self.assertTrue(state.activate("menu"))
+            self.assertTrue(state.activate("history_all"))
+            self.assertEqual(state.history_request, "all")
             state.set_history(rows)
             self.assertEqual(state.history_page().names, ("A","B","C"))
             self.assertTrue(state.activate("history_next"))
@@ -157,8 +158,101 @@ class MedClockTests(unittest.TestCase):
             self.assertFalse(state.activate("alarm_confirm"))
             self.assertIsNone(state.action_request)
             self.assertTrue(state.activate("history_back"))
-            self.assertEqual(state.screen, "home")
+            self.assertEqual(state.screen, "menu")
             self.assertEqual(s.history()[0]["status"], "missed")
+
+    def test_late_confirmation_from_home_and_history(self):
+        now = datetime(2026, 12, 29, 8, 0, tzinfo=ZONE).timestamp()
+        with tempfile.TemporaryDirectory() as tmp:
+            s = Store(tmp)
+            s.save("Früher", "07:00", now=now-7200)
+            for name in ("A", "B", "C", "D", "E"):
+                s.save(name, "08:00", now=now-7200)
+            self.assertEqual(s.scan(now+120)[2], 2)
+            state = AppState(missed_today=2)
+            self.assertTrue(state.activate("review_latest"))
+            self.assertEqual(state.review_request, 0)
+            review = s.missed_alarm(day="2026-12-29")
+            state.set_review(review)
+            self.assertEqual(state.screen, "missed_alarm")
+            self.assertEqual(state.visible_names(), ("A","B","C","D"))
+            self.assertIsNone(state.sound_key(100))
+            self.assertFalse(state.activate("review_confirm"))
+            self.assertTrue(state.activate("review_next"))
+            self.assertEqual(state.visible_names(), ("E",))
+            self.assertTrue(state.activate("review_back"))
+            self.assertEqual(s.history()[0]["status"], "missed")
+            state.activate("review_latest")
+            state.set_review(review)
+            state.activate("review_next")
+            self.assertTrue(state.activate("review_confirm"))
+            self.assertEqual(state.action_request, (review.id, "confirm_missed"))
+            with self.assertRaises(RuntimeError):
+                s.resolve(review.id, "confirm", now+200)
+            s.resolve(review.id, "confirm_missed", now+200)
+            state.finish_review()
+            self.assertEqual(state.screen, "home")
+            self.assertEqual(s.scan(now+201)[2], 1)
+            record = s.history()[0]
+            self.assertEqual(record["status"], "confirmed")
+            self.assertEqual(record["confirmed_late"], 1)
+            self.assertEqual(record["scheduled_at"], now)
+            self.assertEqual(record["resolved_at"], now+200)
+            with self.assertRaises(RuntimeError):
+                s.resolve(review.id, "confirm_missed", now+300)
+            state.activate("menu")
+            state.activate("history_all")
+            state.set_history(s.history())
+            while state.history_page().status != "missed":
+                self.assertTrue(state.activate("history_next"))
+            self.assertTrue(state.activate("review_selected"))
+            state.set_review(s.missed_alarm(alarm_id=state.review_request))
+            self.assertEqual(state.review_alarm.names, ("Früher",))
+            state.set_alarm(Alarm(999, "2026-12-29", "09:00", ("Neu",), "pending"))
+            self.assertEqual(state.screen, "alarm")
+            self.assertIsNone(state.review_alarm)
+            self.assertFalse(state.activate("review_confirm"))
+            self.assertEqual(state.sound_key(500), 999)
+
+    def test_late_confirmation_schema_migration(self):
+        import sqlite3
+        with tempfile.TemporaryDirectory() as tmp:
+            with sqlite3.connect(Path(tmp) / "medclock.sqlite3") as db:
+                db.execute("""CREATE TABLE occurrences (
+                    id INTEGER PRIMARY KEY, day TEXT NOT NULL, hhmm TEXT NOT NULL,
+                    scheduled_at INTEGER NOT NULL, names_json TEXT NOT NULL,
+                    status TEXT NOT NULL, snooze_until REAL, resolved_at REAL,
+                    UNIQUE(day, hhmm))""")
+                db.execute("INSERT INTO occurrences VALUES(1, ?, ?, 1, ?, ?, NULL, 2)", ("2026-12-29", "08:00", '["A"]', "missed"))
+            s = Store(tmp)
+            self.assertEqual(s.history()[0]["confirmed_late"], 0)
+            self.assertEqual(s.missed_alarm(alarm_id=1).names, ("A",))
+            s.resolve(1, "confirm_missed", 3)
+            self.assertEqual(Store(tmp).history()[0]["confirmed_late"], 1)
+
+    def test_history_and_missed_screen_draw_without_pygame(self):
+        # Run the actual view logic with mock surface/font operations. This
+        # catches Python errors in rendering paths even on a headless runner.
+        import importlib.util
+        import sys
+        from unittest.mock import MagicMock, patch
+        display = MagicMock()
+        display.HEIGHT, display.WIDTH, display.MASKS = 240, 320, (0xf800, 0x07e0, 0x001f, 0)
+        spec = importlib.util.spec_from_file_location("_medclock_ui_test", Path(__file__).with_name("medclock_ui.py"))
+        ui_module = importlib.util.module_from_spec(spec)
+        with patch.dict(sys.modules, {"display_test": display}):
+            spec.loader.exec_module(ui_module)
+        ui = object.__new__(ui_module.MedClockUI)
+        ui.text = MagicMock()
+        ui.button = MagicMock()
+        state = AppState(screen="history")
+        state.set_history([{"id":1,"day":"2026-12-29","hhmm":"08:00","status":"missed","names":["A"]}])
+        ui.draw(state, datetime(2026,12,29,tzinfo=ZONE), True)
+        self.assertIn("29.12.2026  08:00", [c.args[1] for c in ui.text.call_args_list])
+        state.set_review(Alarm(1, "2026-12-29", "08:00", ("A",), "missed"))
+        ui.text.reset_mock()
+        ui.draw(state, datetime(2026,12,29,tzinfo=ZONE), True)
+        self.assertIn("Verpasst 29.12. 08:00", [c.args[1] for c in ui.text.call_args_list])
 
     def test_volume_feedback_and_alarm_priority(self):
         state = AppState(missed_today=1)
@@ -189,7 +283,7 @@ class MedClockTests(unittest.TestCase):
     def test_menu_and_layout_hit_targets(self):
         state = AppState(screen="menu")
         self.assertEqual([b.action for b in state.buttons()],
-                         ["history_all", "volume", "time_status", "home"])
+                         ["history_all", "volume", "home"])
         for screen in ("home", "menu", "volume", "test_alarm", "history"):
             state.screen = screen
             for button in state.buttons():
