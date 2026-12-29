@@ -5,7 +5,7 @@ import wave
 from datetime import datetime, timedelta, date
 from pathlib import Path
 
-from medclock_store import Store, ZONE, SNOOZE_SECONDS, Alarm, RECOVERY_DAYS
+from medclock_store import Store, ZONE, SNOOZE_SECONDS, Alarm, RECOVERY_DAYS, ALARM_TIMEOUT
 from medclock_state import AppState
 from medclock_audio import make_tone, render_scaled
 from medclock_tones import TONE_OPTIONS, DEFAULT_TONE, DEFAULT_VOLUME, sound_path, MIN_VOLUME, MAX_VOLUME
@@ -72,8 +72,8 @@ class MedClockTests(unittest.TestCase):
             s.recover(now+100)
             self.assertIsNone(s.scan(now+100)[0])
             self.assertEqual(s.scan(now+10+SNOOZE_SECONDS)[0].id, alarm.id)
-            s.recover(now+10+SNOOZE_SECONDS+100)
-            self.assertIsNone(s.scan(now+10+SNOOZE_SECONDS+100)[0])
+            s.recover(now+10+SNOOZE_SECONDS+ALARM_TIMEOUT)
+            self.assertIsNone(s.scan(now+10+SNOOZE_SECONDS+ALARM_TIMEOUT)[0])
             self.assertEqual(s.history()[0]["status"], "missed")
 
     def test_recovery_bound(self):
@@ -141,24 +141,26 @@ class MedClockTests(unittest.TestCase):
             s = Store(tmp)
             for name in ("A", "B", "C", "D"):
                 s.save(name, "08:00", now=now-3600)
-            s.scan(now+120)
+            s.scan(now+ALARM_TIMEOUT+1)
             rows = s.history(limit=1440, status="missed", day="2026-12-29")
             self.assertEqual(len(rows), 1)
             self.assertEqual(s.history(status="confirmed"), [])
             self.assertEqual(s.history(day="2026-12-28"), [])
-            state = AppState(missed_today=1, next_label="18:00")
+            state = AppState(missed_today=1, next_label="18:00", today="2026-12-29")
             self.assertEqual(state.button_at((150, 146)), "review_latest")
             self.assertTrue(state.activate("menu"))
             self.assertTrue(state.activate("history_all"))
-            self.assertEqual(state.history_request, "all")
+            self.assertEqual(state.screen, "calendar")
+            self.assertTrue(state.activate("calendar_day:2026-12-29"))
+            self.assertEqual(state.history_request, "day")
             state.set_history(rows)
-            self.assertEqual(state.history_page().names, ("A","B","C"))
-            self.assertTrue(state.activate("history_next"))
-            self.assertEqual(state.history_page().names, ("D",))
+            self.assertEqual(len(state.history_pages), 1)
+            self.assertEqual(state.history_page().names, ("A","B","C","D"))
+            self.assertFalse(state.activate("history_next"))
             self.assertFalse(state.activate("alarm_confirm"))
             self.assertIsNone(state.action_request)
             self.assertTrue(state.activate("history_back"))
-            self.assertEqual(state.screen, "menu")
+            self.assertEqual(state.screen, "calendar")
             self.assertEqual(s.history()[0]["status"], "missed")
 
     def test_late_confirmation_from_home_and_history(self):
@@ -168,8 +170,8 @@ class MedClockTests(unittest.TestCase):
             s.save("Früher", "07:00", now=now-7200)
             for name in ("A", "B", "C", "D", "E"):
                 s.save(name, "08:00", now=now-7200)
-            self.assertEqual(s.scan(now+120)[2], 2)
-            state = AppState(missed_today=2)
+            self.assertEqual(s.scan(now+ALARM_TIMEOUT+1)[2], 2)
+            state = AppState(missed_today=2, today="2026-12-29")
             self.assertTrue(state.activate("review_latest"))
             self.assertEqual(state.review_request, 0)
             review = s.missed_alarm(day="2026-12-29")
@@ -188,24 +190,23 @@ class MedClockTests(unittest.TestCase):
             self.assertTrue(state.activate("review_confirm"))
             self.assertEqual(state.action_request, (review.id, "confirm_missed"))
             with self.assertRaises(RuntimeError):
-                s.resolve(review.id, "confirm", now+200)
-            s.resolve(review.id, "confirm_missed", now+200)
+                s.resolve(review.id, "confirm", now+ALARM_TIMEOUT+100)
+            s.resolve(review.id, "confirm_missed", now+ALARM_TIMEOUT+100)
             state.finish_review()
             self.assertEqual(state.screen, "home")
-            self.assertEqual(s.scan(now+201)[2], 1)
+            self.assertEqual(s.scan(now+ALARM_TIMEOUT+101)[2], 1)
             record = s.history()[0]
             self.assertEqual(record["status"], "confirmed")
             self.assertEqual(record["confirmed_late"], 1)
             self.assertEqual(record["scheduled_at"], now)
-            self.assertEqual(record["resolved_at"], now+200)
+            self.assertEqual(record["resolved_at"], now+ALARM_TIMEOUT+100)
             with self.assertRaises(RuntimeError):
-                s.resolve(review.id, "confirm_missed", now+300)
+                s.resolve(review.id, "confirm_missed", now+ALARM_TIMEOUT+200)
             state.activate("menu")
             state.activate("history_all")
-            state.set_history(s.history())
-            while state.history_page().status != "missed":
-                self.assertTrue(state.activate("history_next"))
-            self.assertTrue(state.activate("review_selected"))
+            state.activate("calendar_day:2026-12-29")
+            state.set_history(s.day_details("2026-12-29", now+ALARM_TIMEOUT+101))
+            self.assertTrue(state.activate("history_group:0"))
             state.set_review(s.missed_alarm(alarm_id=state.review_request))
             self.assertEqual(state.review_alarm.names, ("Früher",))
             state.set_alarm(Alarm(999, "2026-12-29", "09:00", ("Neu",), "pending"))
@@ -227,7 +228,7 @@ class MedClockTests(unittest.TestCase):
             s = Store(tmp)
             self.assertEqual(s.history()[0]["confirmed_late"], 0)
             self.assertEqual(s.missed_alarm(alarm_id=1).names, ("A",))
-            s.resolve(1, "confirm_missed", 3)
+            s.resolve(1, "confirm_missed", datetime(2026,12,29,9,tzinfo=ZONE).timestamp())
             self.assertEqual(Store(tmp).history()[0]["confirmed_late"], 1)
 
     def test_history_and_missed_screen_draw_without_pygame(self):
@@ -245,14 +246,90 @@ class MedClockTests(unittest.TestCase):
         ui = object.__new__(ui_module.MedClockUI)
         ui.text = MagicMock()
         ui.button = MagicMock()
-        state = AppState(screen="history")
+        state = AppState(screen="history", today="2026-12-29", selected_day="2026-12-29")
         state.set_history([{"id":1,"day":"2026-12-29","hhmm":"08:00","status":"missed","names":["A"]}])
         ui.draw(state, datetime(2026,12,29,tzinfo=ZONE), True)
-        self.assertIn("29.12.2026  08:00", [c.args[1] for c in ui.text.call_args_list])
+        self.assertIn("29.12.2026", [c.args[1] for c in ui.text.call_args_list])
+        self.assertTrue(any(call.args[1].label.startswith("08:00") for call in ui.button.call_args_list))
+        state.open_calendar()
+        ui.draw(state, datetime(2026,12,29,tzinfo=ZONE), True)
         state.set_review(Alarm(1, "2026-12-29", "08:00", ("A",), "missed"))
         ui.text.reset_mock()
         ui.draw(state, datetime(2026,12,29,tzinfo=ZONE), True)
         self.assertIn("Verpasst 29.12. 08:00", [c.args[1] for c in ui.text.call_args_list])
+
+    def test_15_minutes_and_midnight_expiration(self):
+        now = datetime(2026,12,29,23,55,tzinfo=ZONE).timestamp()
+        with tempfile.TemporaryDirectory() as tmp:
+            s = Store(tmp)
+            s.save("A", "23:55", now=now-1000)
+            alarm = s.scan(now)[0]
+            self.assertIsNotNone(alarm)
+            s.resolve(alarm.id, "snooze", now+120)
+            # 5-minute snooze would cross midnight, but the old day expires.
+            midnight = datetime(2026,12,30,0,0,tzinfo=ZONE).timestamp()
+            self.assertEqual(s.scan(midnight), (None, "23:55", 0))
+            self.assertEqual(s.history()[0]["status"], "missed")
+            with self.assertRaises(RuntimeError):
+                s.resolve(alarm.id, "confirm_missed", midnight+1)
+            state = AppState(today="2026-12-30", selected_day="2026-12-29", screen="history")
+            state.set_history(s.day_details("2026-12-29", midnight+1))
+            state.activate("history_group:0")
+            self.assertEqual(state.screen, "group_detail")
+            self.assertIsNone(state.review_request)
+            self.assertFalse(state.activate("review_confirm"))
+
+        day = datetime(2026,12,29,8,0,tzinfo=ZONE).timestamp()
+        with tempfile.TemporaryDirectory() as tmp:
+            s = Store(tmp)
+            s.save("A", "08:00", now=day-1000)
+            s.save("B", "09:00", now=day-1000)
+            a = s.scan(day)[0]
+            self.assertEqual(s.scan(day+ALARM_TIMEOUT-1)[0].id,a.id)
+            self.assertIsNone(s.scan(day+ALARM_TIMEOUT)[0])
+            self.assertEqual(s.scan(day+ALARM_TIMEOUT)[2],1)
+            s.resolve(a.id, "confirm_missed", day+ALARM_TIMEOUT+10)
+            self.assertEqual(s.scan(day+ALARM_TIMEOUT+11)[2],0)
+            b = s.scan(day+3600)[0]
+            self.assertEqual(b.names, ("B",))
+
+    def test_calendar_grouped_colors_month_and_week(self):
+        from medclock_calendar import day_status, month_payload
+        from medclock_network import signal_level
+        day = datetime(2026,12,29,8,0,tzinfo=ZONE).timestamp()
+        with tempfile.TemporaryDirectory() as tmp:
+            s = Store(tmp)
+            for name in ("A","B","C","D"):
+                s.save(name, "08:00", now=day-1000)
+            s.save("E", "09:00", now=day-1000)
+            a = s.scan(day)[0]
+            s.resolve(a.id, "confirm", day+30)
+            details = s.day_details("2026-12-29", day+60)
+            self.assertEqual(len(details), 2)
+            self.assertEqual(details[0]["names"], ["A","B","C","D"])
+            self.assertEqual(day_status(details), "open")
+            b = s.scan(day+3600)[0]
+            s.scan(day+3600+ALARM_TIMEOUT)
+            self.assertEqual(day_status(s.day_details("2026-12-29", day+5000)), "missed")
+            s.resolve(b.id, "confirm_missed", day+5000)
+            self.assertEqual(day_status(s.day_details("2026-12-29", day+5001)), "late")
+            cal = month_payload(s, date(2026,12,29), day+5001, "2026-12", "2026-12-29")
+            self.assertEqual(len(cal["rows"]),2)
+            cell = next(c for week in cal["weeks"] for c in week if c["day"]=="2026-12-29")
+            self.assertEqual(cell["status"], "late")
+            self.assertEqual(cal["next_month"], "2027-01")
+            self.assertEqual(day_status([{"status":"confirmed","confirmed_late":0}]),"good")
+            state = AppState(today="2026-12-29")
+            state.open_calendar()
+            self.assertEqual(state.calendar_start, "2026-12-28")
+            self.assertTrue(state.activate("calendar_day:2026-12-29"))
+            state.set_history(cal["rows"])
+            self.assertEqual(len(state.history_pages), 2)
+            self.assertEqual(state.history_pages[0].names, ("A","B","C","D"))
+        self.assertEqual(signal_level("*:25"),1)
+        self.assertEqual(signal_level(":90\n*:55"),2)
+        self.assertEqual(signal_level("*:85"),3)
+        self.assertEqual(signal_level(":99"),0)
 
     def test_volume_feedback_and_alarm_priority(self):
         state = AppState(missed_today=1)

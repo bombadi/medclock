@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
-"""MedClock V0.4.4 — on-device reminder and alarm prototype."""
+"""MedClock V0.4.5 — on-device reminder and alarm prototype."""
 
 import argparse
-from datetime import datetime
+from datetime import datetime, date, timedelta
 import os
 from pathlib import Path
 import select
@@ -12,7 +12,7 @@ import time
 
 from display_test import framebuffer_stride, frame_bytes, write_frame, pygame
 from medclock_state import AppState
-from medclock_network import IPButton, local_ipv4
+from medclock_network import IPButton, local_ipv4, NetworkStatus
 from medclock_store import Store, data_dir, ZONE
 from medclock_audio import AlarmAudio
 from medclock_tones import VOLUME_STEP
@@ -137,9 +137,14 @@ class TouchController:
 
 def previews(ui, directory):
     directory.mkdir(parents=True, exist_ok=True)
-    for screen in ("home", "menu", "volume", "test_alarm", "result", "time_status", "ip", "history"):
-        state = AppState(screen=screen, result="Test bestätigt", ip_address="192.0.2.10")
+    for screen in ("home", "menu", "volume", "test_alarm", "result", "ip", "calendar", "history"):
+        state = AppState(screen=screen, result="Test bestätigt", ip_address="192.0.2.10",
+                         today="2026-12-29", wifi_level=3, internet="full")
+        if screen == "calendar":
+            state.open_calendar()
+            state.set_calendar({"2026-12-28": "good", "2026-12-29": "late", "2026-12-30": "missed"})
         if screen == "history":
+            state.selected_day = "2026-12-29"
             state.set_history([{"day": "2026-12-29", "hhmm": "08:00", "status": "missed", "names": ["Beispiel A", "Beispiel B"]}])
         surface = ui.draw(state, datetime.now(ZONE), True, ip_seconds=10 if screen == "ip" else 0)
         pygame.image.save(surface, str(directory / f"{screen}.png"))
@@ -178,6 +183,7 @@ def main():
     audio = None
     store = None
     fd = None
+    network_status = None
     clock = TimeConfirmation()
     try:
         ui = MedClockUI()
@@ -189,6 +195,7 @@ def main():
         stride = framebuffer_stride(args.device)
         fd = os.open(args.device, os.O_WRONLY)
         state = AppState()
+        network_status = NetworkStatus(args.network_interface)
         controller = TouchController(touch, state)
         if not args.no_ip_button:
             try:
@@ -205,7 +212,7 @@ def main():
                     print(f"Lautstärke {delta:+}%: BCM GPIO {pin}", flush=True)
                 except Exception as exc:
                     print(f"WARNING: Volume button GPIO {pin} unavailable: {exc}", flush=True)
-        print(f"MedClock V0.4.4: {args.device}, {touch.name}")
+        print(f"MedClock V0.4.5: {args.device}, {touch.name}")
         print("Experimental reminder prototype. Ctrl+C ends the program.")
         try:
             store = Store()
@@ -241,6 +248,16 @@ def main():
         while True:
             clock.poll()
             tick = time.monotonic()
+            if clock.confirmed:
+                state.today = datetime.now(ZONE).date().isoformat()
+            state.wifi_level, state.internet = network_status.latest
+            if state.alarm is not None and state.alarm.day != state.today:
+                state.set_alarm(None)
+                controller.pressed = None
+                next_scan = 0
+            if state.review_alarm is not None and state.review_alarm.day != state.today:
+                state.finish_review()
+                controller.pressed = None
             if state.action_request and store is not None and clock.confirmed:
                 alarm_id, action = state.action_request
                 state.action_request = None
@@ -270,22 +287,27 @@ def main():
                     if state.review_request == 0:
                         review = store.missed_alarm(day=datetime.now(ZONE).date().isoformat())
                     else:
-                        review = store.missed_alarm(alarm_id=state.review_request)
+                        review = store.missed_alarm(day=state.today, alarm_id=state.review_request)
                     state.set_review(review)
                 except (OSError, sqlite3.Error, RuntimeError, ValueError) as exc:
                     state.finish_review()
                     state.storage_error = True
                     print(f"WARNING: Cannot open missed reminder: {exc}", flush=True)
                 next_scan = 0
+            if state.calendar_request is not None:
+                try:
+                    if store is None:
+                        raise RuntimeError("Speicher nicht verfügbar")
+                    start = date.fromisoformat(state.calendar_request)
+                    state.set_calendar(store.calendar_summary(start, start + timedelta(days=6), time.time()))
+                except (OSError, sqlite3.Error, RuntimeError, ValueError) as exc:
+                    state.set_calendar({}, error=True)
+                    print(f"WARNING: Cannot read calendar: {exc}", flush=True)
             if state.history_request is not None:
                 try:
                     if store is None:
                         raise RuntimeError("Speicher nicht verfügbar")
-                    if state.history_request == "missed":
-                        rows = store.history(limit=1440, status="missed",
-                                             day=datetime.now(ZONE).date().isoformat())
-                    else:
-                        rows = store.history()
+                    rows = store.day_details(state.selected_day, time.time())
                     state.set_history(rows)
                 except (OSError, sqlite3.Error, RuntimeError, ValueError) as exc:
                     state.set_history((), error=True)
@@ -349,7 +371,9 @@ def main():
                        clock.confirmed, now.strftime("%Y-%m-%d %H:%M"),
                        state.ip_address, ip_seconds, state.alarm, state.alarm_page,
                        state.next_label, state.missed_today, state.audio_failed, state.storage_error, state.volume, volume_feedback, state.history_mode, state.history_index,
-                       state.history_pages, state.history_error, state.review_alarm, state.review_page)
+                       state.history_pages, state.history_error, state.review_alarm, state.review_page,
+                       state.calendar_start, state.calendar_status, state.calendar_error, state.selected_day,
+                       state.detail_group, state.detail_offset, state.wifi_level, state.internet, state.today)
             if current != previous:
                 surface = ui.draw(state, now, clock.confirmed, controller.pressed, ip_seconds, volume_feedback)
                 write_frame(fd, frame_bytes(surface, stride))
@@ -375,6 +399,8 @@ def main():
         print("\nMedClock stopped.")
     finally:
         clock.close()
+        if network_status is not None:
+            network_status.close()
         if audio is not None:
             audio.stop()
         if ip_button is not None:

@@ -10,10 +10,12 @@ import re
 import sqlite3
 import time
 from zoneinfo import ZoneInfo
+from medclock_calendar import day_status
 from medclock_tones import DEFAULT_TONE, DEFAULT_VOLUME, MIN_VOLUME, MAX_VOLUME, TONE_IDS, validate_volume
 
 ZONE = ZoneInfo("Europe/Zurich")
-LATE_WINDOW = 90
+ALARM_TIMEOUT = 15 * 60
+LATE_WINDOW = ALARM_TIMEOUT
 SNOOZE_SECONDS = 5 * 60
 RECOVERY_DAYS = 30
 
@@ -147,13 +149,17 @@ class Store:
             db.execute("DELETE FROM reminders WHERE id=?", (reminder_id,))
             # Never alter an existing occurrence or acknowledgement snapshot.
 
+    def expire(self, db, now):
+        today = datetime.fromtimestamp(now, ZONE).date().isoformat()
+        db.execute("""UPDATE occurrences SET status='missed',resolved_at=?,snooze_until=NULL
+                      WHERE status IN ('pending','snoozed')
+                      AND (day < ? OR (day = ? AND COALESCE(snooze_until,scheduled_at) <= ?))""",
+                   (now, today, today, now - ALARM_TIMEOUT))
+
     def recover(self, now):
-        """On startup, old unresolved events are missed, not silently replayed."""
+        """Recover only today's still-valid unresolved events."""
         with self.connection() as db:
-            db.execute("""UPDATE occurrences SET status='missed',resolved_at=?
-                          WHERE status IN ('pending','snoozed')
-                          AND COALESCE(snooze_until,scheduled_at) < ?""",
-                       (now, now - LATE_WINDOW))
+            self.expire(db, now)
 
     def scan(self, now):
         """Create at most one immutable group per date/time.
@@ -185,24 +191,21 @@ class Store:
                     names = [r["name"] for r in group if r["effective_from"] <= epoch]
                     if not names:
                         continue
-                    status = "pending" if valid and now - epoch <= LATE_WINDOW else "missed"
+                    status = "pending" if day == today and valid and now - epoch < ALARM_TIMEOUT else "missed"
                     db.execute("""INSERT OR IGNORE INTO occurrences
                                   (day,hhmm,scheduled_at,names_json,status,resolved_at)
                                   VALUES(?,?,?,?,?,?)""",
                                (day.isoformat(), hhmm, epoch, json.dumps(names, ensure_ascii=False),
                                 status, now if status == "missed" else None))
-            db.execute("""UPDATE occurrences SET status='missed',resolved_at=?
-                          WHERE day < ? AND status IN ('pending','snoozed')
-                          AND COALESCE(snooze_until,scheduled_at) < ?""",
-                       (now, today.isoformat(), now - LATE_WINDOW))
+            self.expire(db, now)
             # The checkpoint is committed in the same transaction as the
             # occurrences. At most one persistent checkpoint write per minute.
             if previous is None or now < previous or now - previous >= 60:
                 db.execute("""INSERT INTO scheduler_state(id,last_scan_at) VALUES(1,?)
                               ON CONFLICT(id) DO UPDATE SET last_scan_at=excluded.last_scan_at""", (now,))
-            active = db.execute("""SELECT * FROM occurrences WHERE status='pending'
-                                  OR (status='snoozed' AND snooze_until<=?)
-                                  ORDER BY scheduled_at,id LIMIT 1""", (now,)).fetchone()
+            active = db.execute("""SELECT * FROM occurrences WHERE day=? AND (status='pending'
+                                  OR (status='snoozed' AND snooze_until<=?))
+                                  ORDER BY scheduled_at,id LIMIT 1""", (today.isoformat(), now)).fetchone()
             missed = db.execute("SELECT COUNT(*) FROM occurrences WHERE day=? AND status='missed'",
                                 (today.isoformat(),)).fetchone()[0]
             next_label = ""
@@ -212,7 +215,8 @@ class Store:
                     epoch, valid = scheduled_epoch(day, hhmm)
                     if valid and epoch > now and any(r["effective_from"] <= epoch for r in group):
                         candidates.append((epoch, hhmm, day))
-            snooze = db.execute("SELECT MIN(snooze_until) FROM occurrences WHERE status=\'snoozed\' AND snooze_until>?", (now,)).fetchone()[0]
+            midnight = datetime.combine(today+timedelta(days=1), daytime.min, tzinfo=ZONE).timestamp()
+            snooze = db.execute("SELECT MIN(snooze_until) FROM occurrences WHERE day=? AND status='snoozed' AND snooze_until>? AND snooze_until<?", (today.isoformat(), now, midnight)).fetchone()[0]
             if snooze is not None and (not candidates or snooze < min(candidates)[0]):
                 next_label = datetime.fromtimestamp(snooze, ZONE).strftime("%H:%M") + " (später)"
             elif candidates:
@@ -239,23 +243,57 @@ class Store:
                          tuple(json.loads(row["names_json"])), row["status"])
 
     def resolve(self, alarm_id, action, now):
+        today = datetime.fromtimestamp(now, ZONE).date().isoformat()
         with self.connection() as db:
             if action == "confirm":
-                result = db.execute("""UPDATE occurrences SET status='confirmed',resolved_at=?,snooze_until=NULL
-                    WHERE id=? AND status IN ('pending','snoozed')""", (now, alarm_id))
+                result = db.execute("""UPDATE occurrences SET status='confirmed',resolved_at=?,snooze_until=NULL,
+                    confirmed_late=CASE WHEN ?-scheduled_at>=? THEN 1 ELSE 0 END
+                    WHERE id=? AND day=? AND status IN ('pending','snoozed')""",
+                    (now, now, ALARM_TIMEOUT, alarm_id, today))
             elif action == "confirm_missed":
-                # User reports an intake retrospectively, not an automatic
-                # instruction to take a missed dose. Keep scheduled_at and
-                # explicitly record that the confirmation was late.
                 result = db.execute("""UPDATE occurrences SET status='confirmed',confirmed_late=1,
-                    resolved_at=?,snooze_until=NULL WHERE id=? AND status='missed'""", (now, alarm_id))
+                    resolved_at=?,snooze_until=NULL WHERE id=? AND day=? AND status='missed'""",
+                    (now, alarm_id, today))
             elif action == "snooze":
+                midnight = datetime.combine(date.fromisoformat(today)+timedelta(days=1), daytime.min, tzinfo=ZONE).timestamp()
                 result = db.execute("""UPDATE occurrences SET status='snoozed',snooze_until=?
-                    WHERE id=? AND status IN ('pending','snoozed')""", (now + SNOOZE_SECONDS, alarm_id))
+                    WHERE id=? AND day=? AND status IN ('pending','snoozed')""",
+                    (min(now + SNOOZE_SECONDS, midnight), alarm_id, today))
             else:
                 raise ValueError("Unknown alarm action")
             if result.rowcount != 1:
-                raise RuntimeError("Erinnerung nicht mehr verfügbar.")
+                raise RuntimeError("Erinnerung nicht mehr verfügbar oder Tag abgelaufen.")
+
+    def day_details(self, day, now):
+        """One row per scheduled time; future groups are read-only projections."""
+        day = date.fromisoformat(day) if isinstance(day, str) else day
+        rows = self.history(limit=1440, day=day.isoformat())
+        today = datetime.fromtimestamp(now, ZONE).date()
+        if day >= today:
+            groups = {}
+            existing = {row["hhmm"] for row in rows}
+            for reminder in self.reminders():
+                hhmm = reminder["hhmm"]
+                epoch, valid = scheduled_epoch(day, hhmm)
+                if reminder["enabled"] and valid and epoch > now and reminder["effective_from"] <= epoch and hhmm not in existing:
+                    groups.setdefault(hhmm, []).append(reminder["name"])
+            rows.extend(dict(id=0, day=day.isoformat(), hhmm=hhmm, names=names,
+                             status="planned", confirmed_late=0, resolved_at=None)
+                        for hhmm, names in groups.items())
+        return sorted(rows, key=lambda row: row["hhmm"])
+
+    def calendar_summary(self, start, end, now):
+        """Inclusive dates. Do not infer historical data from today's plan."""
+        with self.connection() as db:
+            rows = db.execute("""SELECT day,status,confirmed_late FROM occurrences
+                              WHERE day BETWEEN ? AND ?""", (start.isoformat(), end.isoformat())).fetchall()
+        dates = {}
+        for row in rows:
+            dates.setdefault(row["day"], []).append(dict(row))
+        today = datetime.fromtimestamp(now, ZONE).date()
+        if start <= today <= end:
+            dates[today.isoformat()] = self.day_details(today, now)
+        return {day: day_status(events) for day, events in dates.items()}
 
     def history(self, limit=30, status=None, day=None):
         conditions, values = [], []

@@ -2,6 +2,8 @@
 
 from dataclasses import dataclass
 from math import ceil
+from datetime import date, timedelta
+from medclock_calendar import DAY_LABELS, STATUS_LABELS, week_start
 from medclock_tones import DEFAULT_TONE, DEFAULT_VOLUME, VOLUME_STEP
 
 
@@ -13,6 +15,7 @@ class Button:
     primary: bool = False
     warning: bool = False
     subtitle: str = ""
+    status: str = ""
 
     def contains(self, point):
         if point is None:
@@ -83,24 +86,61 @@ class AppState:
     review_alarm: object = None
     review_page: int = 0
     review_return: str = "home"
+    today: str = ""
+    calendar_start: str = ""
+    calendar_request: object = None
+    calendar_status: tuple = ()
+    calendar_error: bool = False
+    selected_day: str = ""
+    detail_group: object = None
+    detail_offset: int = 0
+    wifi_level: object = None
+    internet: str = "unknown"
 
     def buttons(self):
         if self.screen == "home" and self.missed_today and not self.storage_error:
             subtitle = f"Nächste: {self.next_label}" if self.next_label else "Details anzeigen"
             return (Button("review_latest", f"Verpasst: {self.missed_today}", (12, 121, 296, 52),
                            warning=True, subtitle=subtitle),) + BUTTONS["home"]
+        if self.screen == "calendar":
+            buttons = []
+            if self.calendar_start:
+                start = date.fromisoformat(self.calendar_start)
+                statuses = dict(self.calendar_status)
+                for index in range(7):
+                    day = start + timedelta(days=index)
+                    key = day.isoformat()
+                    buttons.append(Button("calendar_day:" + key, DAY_LABELS[index],
+                                          (12+(index%4)*75, 45+(index//4)*66, 71, 60),
+                                          subtitle=day.strftime("%d.%m."),
+                                          status=statuses.get(key, "empty")))
+                buttons += [Button("calendar_prev", "<", (12, 181, 92, 48)),
+                            Button("menu", "Zurück", (110, 181, 100, 48), True),
+                            Button("calendar_next", ">", (216, 181, 92, 48))]
+            else:
+                buttons.append(Button("menu", "Zurück", (12, 177, 296, 52), True))
+            return tuple(buttons)
         if self.screen == "history":
             buttons = []
+            for index, page in enumerate(self.history_pages[self.history_index:self.history_index+2], self.history_index):
+                status = "late" if page.confirmed_late else page.status
+                color = "good" if status == "confirmed" else ("open" if status in ("pending","planned","snoozed") else status)
+                buttons.append(Button("history_group:" + str(index), f"{page.hhmm} · {STATUS_LABELS.get(status,status)}",
+                                      (12, 39+(index-self.history_index)*67, 296, 62),
+                                      subtitle=", ".join(page.names), status=color))
             if self.history_index > 0:
-                buttons.append(Button("history_prev", "Vorher", (12, 123, 144, 46)))
-            if self.history_index + 1 < len(self.history_pages):
-                buttons.append(Button("history_next", "Weiter", (164, 123, 144, 46), True))
-            page = self.history_page()
-            if page is not None and page.status == "missed" and page.occurrence_id:
-                buttons.append(Button("history_back", "Zurück", (12, 177, 144, 52)))
-                buttons.append(Button("review_selected", "Öffnen", (164, 177, 144, 52), True))
-            else:
-                buttons.append(Button("history_back", "Zurück", (12, 177, 296, 52), True))
+                buttons.append(Button("history_prev", "<", (12, 177, 88, 52)))
+            buttons.append(Button("history_back", "Kalender", (106, 177, 108, 52), True))
+            if self.history_index+2 < len(self.history_pages):
+                buttons.append(Button("history_next", ">", (220, 177, 88, 52)))
+            return tuple(buttons)
+        if self.screen == "group_detail":
+            buttons = []
+            if self.detail_offset > 0:
+                buttons.append(Button("detail_prev", "<", (12, 123, 144, 46)))
+            if self.detail_group and self.detail_offset+4 < len(self.detail_group.names):
+                buttons.append(Button("detail_next", ">", (164, 123, 144, 46)))
+            buttons.append(Button("detail_back", "Zurück", (12, 177, 296, 52), True))
             return tuple(buttons)
         if self.screen == "missed_alarm":
             if self.review_alarm is None:
@@ -121,10 +161,8 @@ class AppState:
     def set_history(self, rows, error=False):
         pages = []
         for row in rows:
-            names = tuple(row["names"])
-            for start in range(0, max(1, len(names)), 3):
-                pages.append(HistoryPage(row["day"], row["hhmm"], row["status"], names[start:start + 3],
-                                         row.get("id", 0), bool(row.get("confirmed_late", False))))
+            pages.append(HistoryPage(row["day"], row["hhmm"], row["status"], tuple(row["names"]),
+                                     row.get("id", 0), bool(row.get("confirmed_late", False))))
         self.history_pages = tuple(pages)
         self.history_index = 0
         self.history_error = error
@@ -133,9 +171,22 @@ class AppState:
     def history_page(self):
         return self.history_pages[self.history_index] if self.history_pages else None
 
+    def open_calendar(self):
+        self.screen = "calendar"
+        if not self.today:
+            self.calendar_start = ""
+            return
+        self.calendar_start = week_start(date.fromisoformat(self.today)).isoformat()
+        self.calendar_request = self.calendar_start
+
+    def set_calendar(self, statuses, error=False):
+        self.calendar_status = tuple(sorted(statuses.items()))
+        self.calendar_error = error
+        self.calendar_request = None
+
     def set_review(self, alarm):
         self.review_request = None
-        if alarm is None or alarm.status != "missed":
+        if alarm is None or alarm.status != "missed" or alarm.day != self.today:
             self.finish_review()
             return
         self.review_alarm = alarm
@@ -190,6 +241,7 @@ class AppState:
                 self.action_request = None
                 self.volume_preview_until = 0
                 self.history_request = None
+                self.calendar_request = None
                 self.review_request = None
                 self.review_alarm = None
                 self.review_page = 0
@@ -208,9 +260,9 @@ class AppState:
         # Never dispatch actions that are not visible on the current screen.
         if not any(button.action == action for button in self.buttons()):
             return False
-        if action in ("review_latest", "review_selected"):
+        if action == "review_latest":
             self.review_return = self.screen
-            self.review_request = 0 if action == "review_latest" else self.history_page().occurrence_id
+            self.review_request = 0
         elif action == "review_next":
             self.review_page += 1
         elif action == "review_confirm":
@@ -218,17 +270,40 @@ class AppState:
         elif action == "review_back":
             self.finish_review()
         elif action == "history_all":
-            self.history_return = self.screen
-            self.history_mode = "all"
+            self.open_calendar()
+        elif action in ("calendar_prev", "calendar_next"):
+            days = -7 if action == "calendar_prev" else 7
+            self.calendar_start = (date.fromisoformat(self.calendar_start) + timedelta(days=days)).isoformat()
+            self.calendar_request = self.calendar_start
+        elif action.startswith("calendar_day:"):
+            self.selected_day = action.split(":", 1)[1]
+            self.history_mode = "day"
+            self.history_return = "calendar"
             self.set_history(())
-            self.history_request = self.history_mode
+            self.history_request = "day"
             self.screen = "history"
+        elif action.startswith("history_group:"):
+            group = self.history_pages[int(action.split(":", 1)[1])]
+            if group.status == "missed" and group.day == self.today and group.occurrence_id:
+                self.review_return = "history"
+                self.review_request = group.occurrence_id
+            else:
+                self.detail_group = group
+                self.detail_offset = 0
+                self.screen = "group_detail"
         elif action == "history_prev":
-            self.history_index -= 1
+            self.history_index = max(0, self.history_index-2)
         elif action == "history_next":
-            self.history_index += 1
+            self.history_index += 2
         elif action == "history_back":
             self.screen = self.history_return
+            self.calendar_request = self.calendar_start
+        elif action == "detail_prev":
+            self.detail_offset = max(0, self.detail_offset-4)
+        elif action == "detail_next":
+            self.detail_offset += 4
+        elif action == "detail_back":
+            self.screen = "history"
         elif action in ("volume_up", "volume_down"):
             self.volume_request += VOLUME_STEP if action == "volume_up" else -VOLUME_STEP
         elif action == "test_alarm":

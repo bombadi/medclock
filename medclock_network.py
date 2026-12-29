@@ -59,3 +59,56 @@ def wlan_network(interface):
                 if not (iface.ip.is_loopback or iface.ip.is_link_local or iface.ip.is_unspecified):
                     return str(iface.ip), iface.network
     raise RuntimeError("Keine WLAN-IP; erst mit WLAN verbinden.")
+
+
+def signal_level(output):
+    """nmcli active access-point strength: 0=no link; 1/2/3=weak/medium/strong."""
+    for line in output.splitlines():
+        fields = line.split(":")
+        if len(fields) == 2 and fields[0] == "*":
+            try:
+                value = int(fields[1])
+            except ValueError:
+                return 0
+            return 1 if value < 40 else 2 if value < 70 else 3
+    return 0
+
+
+class NetworkStatus:
+    """Probe in a single worker thread; never block the reminder loop."""
+    def __init__(self, interface="wlan0"):
+        from threading import Event, Thread
+        self.interface = interface
+        self.latest = (None, "unknown")
+        self.stop = Event()
+        self.thread = Thread(target=self.run, daemon=True, name="network-status")
+        self.thread.start()
+
+    def cmd(self, args, timeout=4):
+        try:
+            result = subprocess.run(args, capture_output=True, text=True, check=True,
+                                    timeout=timeout)
+            return result.stdout.strip()
+        except (OSError, subprocess.SubprocessError):
+            return None
+
+    def run(self):
+        import time
+        next_internet = 0
+        internet = "unknown"
+        while not self.stop.is_set():
+            output = self.cmd(["nmcli", "-t", "-f", "IN-USE,SIGNAL", "device", "wifi",
+                               "list", "ifname", self.interface, "--rescan", "no"])
+            level = None if output is None else signal_level(output)
+            if level == 0:
+                internet = "none"
+                next_internet = 0
+            elif time.monotonic() >= next_internet:
+                value = self.cmd(["nmcli", "networking", "connectivity", "check"], timeout=6)
+                internet = value if value in ("full", "limited", "portal", "none") else "unknown"
+                next_internet = time.monotonic() + 30
+            self.latest = (level, internet)
+            self.stop.wait(5)
+
+    def close(self):
+        self.stop.set()

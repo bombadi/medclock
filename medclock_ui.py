@@ -1,7 +1,9 @@
 """Senior-friendly 320x240 MedClock visual prototype, using RGB565."""
 
 from display_test import HEIGHT, WIDTH, MASKS, pygame
-from datetime import date as CalendarDate
+from datetime import date as CalendarDate, timedelta
+import math
+from medclock_calendar import STATUS_LABELS
 
 BG = (13, 22, 33)
 TEXT = (245, 249, 252)
@@ -10,6 +12,8 @@ ACCENT = (189, 246, 211)
 ACCENT_TEXT = (15, 49, 31)
 SECONDARY_BUTTON = (43, 62, 80)
 WARNING = (255, 210, 105)
+CALENDAR_COLORS = {"good": (189,246,211), "late": (255,190,85), "missed": (247,124,124),
+                   "open": (128,151,171), "empty": (43,62,80)}
 DAYS = ("MO", "DI", "MI", "DO", "FR", "SA", "SO")
 
 
@@ -33,7 +37,12 @@ class MedClockUI:
 
     def button(self, surface, button, pressed):
         rect = pygame.Rect(button.rect)
-        if button.warning:
+        if button.status:
+            fill = CALENDAR_COLORS.get(button.status, SECONDARY_BUTTON)
+            color = TEXT if button.status == "empty" else (18,25,30)
+            if pressed:
+                fill = tuple(max(0, int(c*.82)) for c in fill)
+        elif button.warning:
             fill = (235, 181, 74) if pressed else WARNING
             color = (46, 32, 7)
         elif button.primary:
@@ -46,10 +55,38 @@ class MedClockUI:
         if not button.primary and not button.warning:
             pygame.draw.rect(surface, (116, 145, 171), rect, 2, border_radius=9)
         if button.subtitle:
-            self.text(surface, button.label, (rect.centerx, rect.y + 17), 31, color, rect.width - 12)
-            self.text(surface, button.subtitle, (rect.centerx, rect.y + 38), 23, color, rect.width - 12)
+            self.text(surface, button.label, (rect.centerx, rect.y + 17), 27 if button.status else 31, color, rect.width - 10)
+            # Day cards show compact dates; group rows can wrap within the card.
+            if button.action.startswith("history_group:"):
+                import textwrap
+                lines = textwrap.wrap(button.subtitle, width=36, break_long_words=True)
+                if len(lines) > 2:
+                    lines = lines[:2]
+                    lines[-1] = lines[-1][:33] + " …"
+                for i, line in enumerate(lines):
+                    self.text(surface, line, (rect.centerx, rect.y + 35 + 17*i), 20, color, rect.width - 10)
+            else:
+                self.text(surface, button.subtitle, (rect.centerx, rect.y + 40), 23, color, rect.width - 10)
         else:
             self.text(surface, button.label, rect.center, 36, color, rect.width - 12)
+
+    def network_icons(self, surface, wifi_level, internet):
+        dim = (92,112,130)
+        active = ACCENT
+        # Left edge: three signal arcs + dot. Right edge: globe.
+        for index, radius in enumerate((5, 9, 13), 1):
+            color = active if wifi_level is not None and wifi_level >= index else dim
+            rect = pygame.Rect(18-radius, 25-radius, 2*radius, 2*radius)
+            pygame.draw.arc(surface, color, rect, math.pi/4, 3*math.pi/4, 2)
+        pygame.draw.circle(surface, active if wifi_level else dim, (18, 25), 2)
+        if wifi_level == 0:
+            pygame.draw.line(surface, WARNING, (6, 11), (30, 27), 2)
+        color = ACCENT if internet == "full" else dim if internet == "unknown" else WARNING
+        pygame.draw.circle(surface, color, (301, 19), 10, 2)
+        pygame.draw.ellipse(surface, color, pygame.Rect(296,9,10,20), 1)
+        pygame.draw.line(surface, color, (291,19), (311,19), 1)
+        if internet in ("none", "portal", "limited"):
+            pygame.draw.line(surface, WARNING, (291,9), (311,29), 2)
 
     def draw(self, state, now, time_confirmed, pressed=None, ip_seconds=0, volume_feedback=False):
         surface = pygame.Surface((WIDTH, HEIGHT), 0, 16, MASKS)
@@ -59,10 +96,11 @@ class MedClockUI:
             date_label = f"{DAYS[now.weekday()]}, {now:%d.%m.%Y}" if time_confirmed else "Zeit nicht bestätigt"
             if volume_feedback:
                 self.text(surface, "Tonfehler – USB prüfen" if state.audio_failed else f"Lautstärke: {state.volume} %",
-                          (160, 20), 27 if state.audio_failed else 31, WARNING if state.audio_failed else ACCENT)
+                          (160, 20), 27 if state.audio_failed else 31, WARNING if state.audio_failed else ACCENT, 252)
             else:
                 self.text(surface, date_label, (160, 20), 31 if time_confirmed else 23,
-                          SECONDARY if time_confirmed else WARNING)
+                          SECONDARY if time_confirmed else WARNING, 252)
+            self.network_icons(surface, state.wifi_level, state.internet)
             self.text(surface, now.strftime("%H:%M") if time_confirmed else "--:--",
                       (160, 76), 94)
             pygame.draw.line(surface, SECONDARY_BUTTON, (16, 116), (304, 116))
@@ -90,31 +128,36 @@ class MedClockUI:
                       (160, 16), 23 if state.audio_failed else 27, WARNING if state.audio_failed else SECONDARY)
             self.text(surface, f"{state.volume} %", (160, 44), 40, ACCENT)
 
-        elif state.screen == "history":
-            page = state.history_page()
-            if page is None and volume_feedback:
-                self.text(surface, f"Lautstärke: {state.volume} %", (160, 15), 27, ACCENT)
-            if state.history_error:
-                self.text(surface, "Verlauf nicht verfügbar", (160, 48), 27, WARNING)
-                self.text(surface, "Speicher prüfen", (160, 79), 23, SECONDARY)
-            elif page is None:
-                self.text(surface, "Heute nichts verpasst" if state.history_mode == "missed" else "Keine Einträge",
-                          (160, 65), 31, SECONDARY)
+        elif state.screen == "calendar":
+            if not state.calendar_start:
+                self.text(surface, "Zeit nicht bestätigt", (160, 65), 31, WARNING)
             else:
-                labels = {"missed": "Verpasst", "confirmed": "Bestätigt", "pending": "Offen", "snoozed": "Verschoben"}
-                color = WARNING if page.status == "missed" else (ACCENT if page.status == "confirmed" else TEXT)
-                label = "Nachtr. bestätigt" if page.confirmed_late else labels.get(page.status, page.status)
-                header = f"Lautstärke: {state.volume} %" if volume_feedback else f"{label}  ({state.history_index + 1}/{len(state.history_pages)})"
-                self.text(surface, header, (160, 15), 27, ACCENT if volume_feedback else color)
-                try:
-                    day = CalendarDate.fromisoformat(page.day).strftime("%d.%m.%Y")
-                except ValueError:
-                    day = page.day
-                self.text(surface, f"{day}  {page.hhmm}", (160, 43), 27, SECONDARY)
-                positions = {1: (84,), 2: (71, 100), 3: (66, 88, 110)}
-                for name, y in zip(page.names, positions.get(len(page.names), ())):
-                    self.text(surface, name, (160, y), 31 if len(page.names) < 3 else 23)
+                start = CalendarDate.fromisoformat(state.calendar_start)
+                end = start + timedelta(days=6)
+                self.text(surface, f"{start:%d.%m.} – {end:%d.%m.%Y}", (160, 20), 27)
+                if state.calendar_error:
+                    self.text(surface, "Daten nicht verfügbar", (160, 39), 20, WARNING)
 
+        elif state.screen == "history":
+            try:
+                day = CalendarDate.fromisoformat(state.selected_day).strftime("%d.%m.%Y")
+            except ValueError:
+                day = "Tagesübersicht"
+            self.text(surface, day, (160, 16), 31)
+            if state.history_error:
+                self.text(surface, "Verlauf nicht verfügbar", (160, 76), 27, WARNING)
+            elif not state.history_pages:
+                self.text(surface, "Keine Einträge", (160, 76), 31, SECONDARY)
+
+        elif state.screen == "group_detail":
+            group = state.detail_group
+            if group is not None:
+                status = "late" if group.confirmed_late else group.status
+                self.text(surface, f"{group.hhmm} · {STATUS_LABELS.get(status,status)}", (160, 15), 27,
+                          WARNING if status in ("missed","late") else ACCENT if status == "confirmed" else TEXT)
+                names = group.names[state.detail_offset:state.detail_offset+4]
+                for index, name in enumerate(names):
+                    self.text(surface, name, (160, 43+22*index), 23)
         elif state.screen in ("alarm", "missed_alarm"):
             missed = state.screen == "missed_alarm"
             alarm = state.review_alarm if missed else state.alarm
