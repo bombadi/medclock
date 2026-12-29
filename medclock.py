@@ -1,0 +1,189 @@
+#!/usr/bin/env python3
+"""MedClock V0.1 — on-device GUI prototype (NO real reminders)."""
+
+import argparse
+from datetime import datetime
+import os
+from pathlib import Path
+import select
+import subprocess
+import time
+
+from display_test import framebuffer_stride, frame_bytes, write_frame, pygame
+from medclock_state import AppState
+from medclock_ui import MedClockUI
+from touch_test import find_touch_device, map_touch
+from evdev import ecodes
+
+
+class TimeConfirmation:
+    """Asynchronous check for a successful time sync since startup.
+
+    A successful check is retained for this running instance if Wi-Fi drops.
+    This is deliberately only a display status for the prototype; a real
+    alarm engine will need an explicit time-validity policy.
+    """
+
+    def __init__(self):
+        self.confirmed = False
+        self.process = None
+        self.started = 0.0
+        self.next_check = 0.0
+
+    def poll(self):
+        old = self.confirmed
+        if self.confirmed:
+            return False
+        now = time.monotonic()
+        if Path("/run/systemd/timesync/synchronized").exists():
+            self.confirmed = True
+        elif self.process is not None:
+            if self.process.poll() is not None:
+                stdout, _ = self.process.communicate()
+                self.confirmed = self.process.returncode == 0 and stdout.strip() == "yes"
+                self.process = None
+            elif now - self.started > 2:
+                self.close()
+        elif now >= self.next_check:
+            self.next_check = now + 10
+            try:
+                self.process = subprocess.Popen(
+                    ["timedatectl", "show", "--property=NTPSynchronized", "--value"],
+                    text=True, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                )
+                self.started = now
+            except OSError:
+                self.process = None
+        if self.confirmed and self.process is not None:
+            self.close()
+        return self.confirmed != old
+
+    def close(self):
+        if self.process is not None:
+            if self.process.poll() is None:
+                self.process.kill()
+            self.process.communicate()
+            self.process = None
+
+
+class TouchController:
+    """Dispatch a single action only when a tap is released on its target."""
+
+    def __init__(self, device, state):
+        self.device = device
+        self.state = state
+        self.ax = device.absinfo(ecodes.ABS_X)
+        self.ay = device.absinfo(ecodes.ABS_Y)
+        if self.ax is None or self.ay is None:
+            raise RuntimeError("Touch device lacks ABS_X / ABS_Y")
+        self.x, self.y = self.ax.value, self.ay.value
+        self.down = self.was_down = False
+        self.pressed = None
+        self.dropped = False
+
+    def read(self):
+        changed = False
+        try:
+            for event in self.device.read():
+                if event.type == ecodes.EV_SYN and event.code == ecodes.SYN_DROPPED:
+                    self.dropped = True
+                    self.pressed = None
+                    changed = True
+                    continue
+                if self.dropped:
+                    if event.type == ecodes.EV_SYN and event.code == ecodes.SYN_REPORT:
+                        self.x = self.device.absinfo(ecodes.ABS_X).value
+                        self.y = self.device.absinfo(ecodes.ABS_Y).value
+                        self.down = self.was_down = ecodes.BTN_TOUCH in self.device.active_keys()
+                        self.dropped = False
+                    continue
+                if event.type == ecodes.EV_ABS:
+                    if event.code == ecodes.ABS_X:
+                        self.x = event.value
+                    elif event.code == ecodes.ABS_Y:
+                        self.y = event.value
+                elif event.type == ecodes.EV_KEY and event.code == ecodes.BTN_TOUCH:
+                    self.down = bool(event.value)
+                elif event.type == ecodes.EV_SYN and event.code == ecodes.SYN_REPORT:
+                    point = map_touch(self.x, self.y, self.ax.min, self.ax.max,
+                                      self.ay.min, self.ay.max)
+                    target = self.state.button_at(point)
+                    if self.down and not self.was_down:
+                        self.pressed = target
+                        changed = True
+                    elif self.down and self.was_down:
+                        if self.pressed is not None and target != self.pressed:
+                            self.pressed = None
+                            changed = True
+                    elif self.was_down and not self.down:
+                        if self.pressed is not None and target == self.pressed:
+                            self.state.activate(self.pressed)
+                        self.pressed = None
+                        changed = True
+                    self.was_down = self.down
+        except BlockingIOError:
+            pass
+        return changed
+
+
+def previews(ui, directory):
+    directory.mkdir(parents=True, exist_ok=True)
+    for screen in ("home", "menu", "test_alarm", "result", "time_status"):
+        state = AppState(screen=screen, result="Test bestätigt")
+        surface = ui.draw(state, datetime.now(), True)
+        pygame.image.save(surface, str(directory / f"{screen}.png"))
+    print(f"Preview PNGs saved to {directory}")
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--device", default="/dev/fb1")
+    parser.add_argument("--input", help="Touch event device (auto-detected by default)")
+    parser.add_argument("--preview-dir", type=Path, help="Save UI PNGs instead of opening hardware")
+    args = parser.parse_args()
+
+    pygame.font.init()
+    touch = None
+    fd = None
+    clock = TimeConfirmation()
+    try:
+        ui = MedClockUI()
+        if args.preview_dir:
+            previews(ui, args.preview_dir)
+            return
+
+        touch = find_touch_device(args.input)
+        stride = framebuffer_stride(args.device)
+        fd = os.open(args.device, os.O_WRONLY)
+        state = AppState()
+        controller = TouchController(touch, state)
+        print(f"MedClock V0.1 UI prototype: {args.device}, {touch.name}")
+        print("No real reminders. Ctrl+C ends the prototype.")
+
+        previous = None
+        while True:
+            clock.poll()
+            now = datetime.now()
+            current = (state.screen, state.result, controller.pressed,
+                       clock.confirmed, now.strftime("%Y-%m-%d %H:%M"))
+            if current != previous:
+                surface = ui.draw(state, now, clock.confirmed, controller.pressed)
+                write_frame(fd, frame_bytes(surface, stride))
+                previous = current
+
+            readable, _, _ = select.select([touch.fd], [], [], 0.1)
+            if readable:
+                controller.read()
+    except KeyboardInterrupt:
+        print("\nMedClock stopped.")
+    finally:
+        clock.close()
+        if fd is not None:
+            os.close(fd)
+        if touch is not None:
+            touch.close()
+        pygame.font.quit()
+
+
+if __name__ == "__main__":
+    main()
