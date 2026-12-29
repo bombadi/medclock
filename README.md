@@ -21,7 +21,7 @@ MedClock soll sich wie ein dediziertes Embedded-Gerät verhalten: Strom anschlie
 | Raspberry Pi Zero W | Erste Generation, ARMv6, 512 MB RAM |
 | Adafruit PiTFT 2,8″ | Touchscreen, 320 × 240 Pixel im Querformat |
 | WLAN / NTP | Zeit aus dem Internet; das RTC-Modul entfällt aus Platzgründen |
-| Buzzer oder Lautsprecher | Akustische Erinnerung; passende Ansteuerung noch festzulegen |
+| USB-Lautsprecher | Erkannt und mit ALSA erfolgreich getestet (`USB Audio Device`, Karte-ID `Device`) |
 | microSD-Karte | Raspberry Pi OS und Applikation |
 | 5-V-USB-Netzteil | Dauerhafte Stromversorgung |
 | Gehäuse | Optional: eigenes 3D-gedrucktes Gehäuse |
@@ -50,7 +50,7 @@ flowchart TD
     D --> E
     E --> F["PiTFT – SPI"]
     E --> G["WLAN – NTP-Zeitsynchronisation"]
-    E --> H["Buzzer – GPIO"]
+    E --> H["USB-Audio – ALSA"]
 ```
 
 ### Software-Stack (geplant)
@@ -60,7 +60,7 @@ flowchart TD
 - Pygame für die grafische Oberfläche
 - Linux-Displaytreiber und ggf. direkte Framebuffer-Ausgabe
 - Linux Input / evdev für Touch-Ereignisse
-- GPIO Zero oder passende GPIO-Bibliothek für den Alarm
+- USB-Audio über ALSA für akustische Erinnerungen; programmatische Alarmton-Steuerung noch zu implementieren
 - Systemzeit über NTP (systemd-timesyncd); WLAN über NetworkManager
 - Lokale Datenspeicherung (SQLite als Vorschlag)
 - systemd für Autostart und automatischen Neustart
@@ -281,6 +281,19 @@ Zielzustand: `System clock synchronized: yes` und `NTP service: active`.
 - Nach vorübergehendem WLAN-Verlust läuft die Systemuhr weiter; nach Neustart ohne gültige Uhrzeit muss eine deutliche Warnung angezeigt werden.
 - Zeitzone und Sommer-/Winterzeit berücksichtigen
 
+## USB-Audio – Hardwaretest (bestätigt)
+
+Der USB-Lautsprecher ist als `USB Audio Device` mit ALSA-Karte-ID `Device` erkannt. Der Tontest auf dem Zielgerät wurde bestätigt.
+
+```bash
+sudo apt install -y alsa-utils
+aplay -l
+speaker-test -D plughw:CARD=Device,DEV=0 -c 2 -t sine -f 440 -l 1
+alsamixer -c 0
+```
+
+Für den späteren Alarm sollte die Applikation das USB-Audiogerät über seine Karte-ID ansprechen (nicht ausschliesslich über eine wechselnde Kartennummer). Der integrierte Alarmton mit Start, Stopp, Wiederholung und Lautstärke ist noch zu implementieren und zu testen.
+
 ## Phase 3: Minimal Viable Product (MVP)
 
 ### Oberfläche
@@ -320,7 +333,8 @@ Erfasste Bestätigungen sind Benutzerangaben und kein Nachweis der tatsächliche
 - [x] Pygame-Grafiktest erstellt
 - [x] Pygame-Grafiktest auf Zielhardware erfolgreich ausgeführt
 - [ ] NTP integrieren und Verhalten nach Neustart und Netzverlust prüfen
-- [ ] Akustischen Alarm testen
+- [x] USB-Lautsprecher erkannt und Tontest erfolgreich
+- [ ] Integrierten akustischen Alarm testen
 - [x] V0.1 GUI-Prototyp mit Uhr, Menü, Testalarm und Zeitstatus implementieren
 - [ ] V0.1 GUI-Prototyp auf dem Pi verifizieren
 - [ ] Echte Alarmplanung, Signalton, Erinnerungsverwaltung und persistente Bestätigungen implementieren
