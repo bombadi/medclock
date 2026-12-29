@@ -47,3 +47,15 @@ class IPButton:
 
     def close(self):
         self.button.close()
+
+
+def wlan_network(interface):
+    r = subprocess.run(["ip", "-j", "-4", "address", "show", "dev", interface, "scope", "global"],
+                       capture_output=True, text=True, check=True, timeout=2)
+    for link in json.loads(r.stdout):
+        for entry in link.get("addr_info", []):
+            if entry.get("family") == "inet":
+                iface = ipaddress.IPv4Interface(f"{entry['local']}/{entry['prefixlen']}")
+                if not (iface.ip.is_loopback or iface.ip.is_link_local or iface.ip.is_unspecified):
+                    return str(iface.ip), iface.network
+    raise RuntimeError("Keine WLAN-IP; erst mit WLAN verbinden.")

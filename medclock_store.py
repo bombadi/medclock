@@ -15,6 +15,7 @@ from medclock_tones import DEFAULT_TONE, DEFAULT_VOLUME, MIN_VOLUME, MAX_VOLUME,
 ZONE = ZoneInfo("Europe/Zurich")
 LATE_WINDOW = 90
 SNOOZE_SECONDS = 5 * 60
+RECOVERY_DAYS = 30
 
 
 def data_dir():
@@ -66,6 +67,9 @@ class Store:
                 CREATE TABLE IF NOT EXISTS audio_settings (
                     id INTEGER PRIMARY KEY CHECK(id=1),
                     tone TEXT NOT NULL, volume INTEGER NOT NULL CHECK(volume BETWEEN 10 AND 100)
+                );
+                CREATE TABLE IF NOT EXISTS scheduler_state (
+                    id INTEGER PRIMARY KEY CHECK(id=1), last_scan_at REAL NOT NULL
                 );
                 CREATE TABLE IF NOT EXISTS occurrences (
                     id INTEGER PRIMARY KEY, day TEXT NOT NULL, hhmm TEXT NOT NULL,
@@ -148,8 +152,9 @@ class Store:
     def scan(self, now):
         """Create at most one immutable group per date/time.
 
-        Inspect today and yesterday only. New/edited schedules never trigger
-        retroactively. Longer offline gaps are not reconstructed in V0.2.
+        Recover gaps since the last durable scan (up to 30 previous calendar
+        days), using only unchanged active schedules and their effective_from.
+        Existing occurrences and confirmations are never overwritten.
         """
         local = datetime.fromtimestamp(now, ZONE)
         today = local.date()
@@ -159,7 +164,14 @@ class Store:
             grouped = {}
             for row in rows:
                 grouped.setdefault(row["hhmm"], []).append(row)
-            for day in (today - timedelta(days=1), today):
+            checkpoint = db.execute("SELECT last_scan_at FROM scheduler_state WHERE id=1").fetchone()
+            previous = checkpoint["last_scan_at"] if checkpoint else None
+            first_day = today - timedelta(days=1)
+            if previous is not None:
+                previous_day = datetime.fromtimestamp(previous, ZONE).date()
+                first_day = min(first_day, max(today - timedelta(days=RECOVERY_DAYS), previous_day))
+            for offset in range((today - first_day).days + 1):
+                day = first_day + timedelta(days=offset)
                 for hhmm, group in grouped.items():
                     epoch, valid = scheduled_epoch(day, hhmm)
                     if epoch > now:
@@ -177,6 +189,11 @@ class Store:
                           WHERE day < ? AND status IN ('pending','snoozed')
                           AND COALESCE(snooze_until,scheduled_at) < ?""",
                        (now, today.isoformat(), now - LATE_WINDOW))
+            # The checkpoint is committed in the same transaction as the
+            # occurrences. At most one persistent checkpoint write per minute.
+            if previous is None or now < previous or now - previous >= 60:
+                db.execute("""INSERT INTO scheduler_state(id,last_scan_at) VALUES(1,?)
+                              ON CONFLICT(id) DO UPDATE SET last_scan_at=excluded.last_scan_at""", (now,))
             active = db.execute("""SELECT * FROM occurrences WHERE status='pending'
                                   OR (status='snoozed' AND snooze_until<=?)
                                   ORDER BY scheduled_at,id LIMIT 1""", (now,)).fetchone()

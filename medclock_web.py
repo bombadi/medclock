@@ -3,14 +3,13 @@
 
 import argparse
 import ipaddress
-import json
-from pathlib import Path
 import secrets
 import socket
-import subprocess
 
 from flask import Flask, Response, abort, flash, redirect, render_template_string, request, send_file, session, url_for
 from medclock_store import Store
+from medclock_time import current_time_confirmed
+from medclock_network import wlan_network
 from medclock_tones import TONE_OPTIONS, TONE_IDS, sound_path, MIN_VOLUME, MAX_VOLUME
 
 PAGE = """<!doctype html>
@@ -80,29 +79,6 @@ button,.button{font:inherit;font-weight:700;min-height:44px;border:0;border-radi
 </section></main><script src="{{ url_for(\'tone_script\') }}"></script></body></html>"""
 
 
-def current_time_confirmed():
-    if Path("/run/systemd/timesync/synchronized").exists():
-        return True
-    try:
-        r = subprocess.run(["timedatectl", "show", "--property=NTPSynchronized", "--value"],
-                           capture_output=True, text=True, timeout=1, check=True)
-        return r.stdout.strip() == "yes"
-    except (OSError, subprocess.SubprocessError):
-        return False
-
-
-def wlan_network(interface):
-    r = subprocess.run(["ip", "-j", "-4", "address", "show", "dev", interface, "scope", "global"],
-                       capture_output=True, text=True, check=True, timeout=2)
-    for link in json.loads(r.stdout):
-        for entry in link.get("addr_info", []):
-            if entry.get("family") == "inet":
-                iface = ipaddress.IPv4Interface(f"{entry['local']}/{entry['prefixlen']}")
-                if not (iface.ip.is_loopback or iface.ip.is_link_local or iface.ip.is_unspecified):
-                    return str(iface.ip), iface.network
-    raise RuntimeError("Keine WLAN-IP; erst mit WLAN verbinden.")
-
-
 def create_app(store, address, network):
     app = Flask(__name__)
     app.secret_key = secrets.token_bytes(32)
@@ -131,6 +107,12 @@ def create_app(store, address, network):
         response.headers["X-Frame-Options"] = "DENY"
         response.headers["Content-Security-Policy"] = "default-src 'none'; style-src 'unsafe-inline'; script-src 'self'; media-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'"
         return response
+
+    @app.get("/healthz")
+    def health():
+        # No patient or medication data. Same LAN/host guard as other routes.
+        store.audio_settings()
+        return Response("ok\n", mimetype="text/plain")
 
     @app.get("/")
     def index():

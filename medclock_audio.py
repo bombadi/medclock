@@ -48,6 +48,7 @@ class AlarmAudio:
         self.rendered_settings = None
         self.failed = False
         self.next_time = 0
+        self.started_at = 0
 
     def poll(self, key, tone=DEFAULT_TONE, volume=DEFAULT_VOLUME):
         requested = (tone, volume)
@@ -64,12 +65,18 @@ class AlarmAudio:
             if self.failed:
                 print("WARNING: ALSA alarm audio failed.", flush=True)
             self.process = None
+        if self.process is not None and time.monotonic() - self.started_at > 5:
+            # A stuck aplay must not prevent the next alarm pulse.
+            self.stop_process()
+            self.failed = True
+            print("WARNING: ALSA alarm playback timed out.", flush=True)
         if self.process is None and time.monotonic() >= self.next_time:
             self.next_time = time.monotonic() + 6
             try:
                 if self.rendered_settings != requested or not self.path.exists():
                     render_scaled(sound_path(tone), self.path, volume)
                     self.rendered_settings = requested
+                self.started_at = time.monotonic()
                 self.process = subprocess.Popen(
                     ["aplay", "-q", "-D", self.device, str(self.path)],
                     stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
@@ -78,7 +85,7 @@ class AlarmAudio:
                 self.failed = True
                 print(f"WARNING: Cannot start alarm audio: {exc}", flush=True)
 
-    def stop(self):
+    def stop_process(self):
         if self.process is not None:
             if self.process.poll() is None:
                 self.process.terminate()
@@ -88,4 +95,7 @@ class AlarmAudio:
                     self.process.kill()
                     self.process.wait()
             self.process = None
+
+    def stop(self):
+        self.stop_process()
         self.key = None

@@ -2,7 +2,9 @@
 
 Ein eigenständiger Medikamentenwecker mit Raspberry Pi Zero W, 2,8″ Adafruit PiTFT-Touchscreen und WLAN-basierter Zeitsynchronisation (NTP).
 
-**Projektstatus:** V0.2 (Webinterface, gemeinsame Erinnerungen und USB-Signalton) auf dem Pi bestätigt. V0.3 mit zehn Alarmtönen, globaler Lautstärke, Hardwaretastern und bis zu vier sichtbaren Medikamentennamen implementiert; Zielgerätetest ausstehend.
+**Projektstatus:** V0.4 – systemd-Autostart, Software-Watchdogs, optionale Aktivierung des vorhandenen Hardware-Watchdogs und Wiederherstellung nach Stromausfall implementiert. Automatisierte Tests erfolgreich; systemd und Hardware auf dem Pi noch zu bestätigen. V0.2 wurde auf dem Pi bestätigt.
+
+**Aktuelle Installation/Update:** siehe [V0.4 – Betriebssicherheit](#v04--betriebssicherheit).
 
 ## Ziel
 
@@ -26,7 +28,7 @@ MedClock soll sich wie ein dediziertes Embedded-Gerät verhalten: Strom anschlie
 | microSD-Karte | Raspberry Pi OS und Applikation |
 | 5-V-USB-Netzteil | Dauerhafte Stromversorgung |
 | Gehäuse | Optional: eigenes 3D-gedrucktes Gehäuse |
-| USV | Optional: Betrieb auch bei einem Stromausfall |
+| Stromversorgung | Ausschliesslich Netzbetrieb; keine Batterie oder USV geplant |
 
 ### Display-Variante identifizieren
 
@@ -293,7 +295,7 @@ timedatectl status
 Zielzustand: `System clock synchronized: yes` und `NTP service: active`.
 
 - Automatische Verbindung mit dem gespeicherten WLAN
-- WPS-Push-Button-Pairing im Touch-Menü (Swisscom Internet-Box: Plus-Taste); Kompatibilität auf dem Pi prüfen
+- WPS-Push-Button-Pairing (Swisscom Internet-Box: Plus-Taste) über Taster 4 (3 Sekunden halten und am Touchscreen bestätigen); Kompatibilität auf dem Pi prüfen
 - Alternative: manuelle WLAN-Konfiguration
 - Der Pi Zero W benötigt ein 2,4-GHz-Netz
 - Alarmsteuerung erst bei gültiger Uhrzeit freigeben
@@ -311,7 +313,95 @@ speaker-test -D plughw:CARD=Device,DEV=0 -c 2 -t sine -f 440 -l 1
 alsamixer -c 0
 ```
 
-Für den späteren Alarm sollte die Applikation das USB-Audiogerät über seine Karte-ID ansprechen (nicht ausschliesslich über eine wechselnde Kartennummer). Der integrierte Alarmton mit Start, Stopp, Wiederholung und Lautstärke ist noch zu implementieren und zu testen.
+Für den späteren Alarm sollte die Applikation das USB-Audiogerät über seine Karte-ID ansprechen (nicht ausschliesslich über eine wechselnde Kartennummer). Der integrierte Alarmton mit Start, Stopp, Wiederholung und Lautstärke ist seit V0.3 implementiert.
+
+## V0.4 – Betriebssicherheit
+
+Der Wecker bleibt **rein lokal funktionsfähig**; Webserver und GUI starten unabhängig voneinander und ohne Desktop. Alle Dienste laufen unter dem bisherigen normalen Benutzer; die vorhandene SQLite-Datenbank und Alarmtöne bleiben erhalten.
+
+### Installation auf dem Pi
+
+Falls GUI und Webserver bisher manuell in SSH-Terminals laufen: beide zuerst mit **Ctrl+C** beenden. Keine zweite Instanz neben systemd starten.
+
+```bash
+cd ~/medclock
+git pull --ff-only
+/usr/bin/python3 -m unittest -v test_medclock
+bash install-systemd.sh
+```
+
+Das Installationsskript benötigt die bereits installierten Python-/Hardwarepakete und Gruppen `video,input,gpio,audio`. Es installiert zwei systemd-Dienste mit dem aktuellen Benutzer, dessen Home-Verzeichnis und dem tatsächlichen Repository-Pfad. Es konfiguriert den Hardware-Watchdog **nur dann**, wenn `/dev/watchdog0` vorhanden und kein separater `watchdog.service` aktiv ist. Es versucht bei Bedarf, das Raspberry-Pi-Watchdog-Kernelmodul zu laden. Andernfalls bleibt der Software-Watchdog aktiv und eine Warnung wird ausgegeben.
+
+```bash
+sudo reboot
+```
+
+Nach erneutem SSH-Login:
+
+```bash
+systemctl status medclock medclock-web --no-pager
+systemctl show -p RuntimeWatchdogUSec
+ls -l /dev/watchdog*
+sudo journalctl -b -g '[Ww]atchdog' --no-pager
+```
+
+Der Webserver ist weiterhin über Taster 3 (IP-Adresse, Port 8080) erreichbar. Ohne WLAN-IP wartet er automatisch; er bindet sich bei verfügbarer oder geänderter IP erneut an die WLAN-Adresse. Die Erinnerung läuft davon unabhängig.
+
+### Fehlerüberwachung
+
+| Ebene | Verhalten |
+| --- | --- |
+| GUI | Neustart nach Prozessende (5 Sekunden Wartezeit); ein systemd-Watchdog von 30 Sekunden erkennt eine blockierte Hauptschleife |
+| Webinterface | Supervisor prüft WLAN-IP und tatsächliche HTTP-Antwort mit Datenbankzugriff; nach 15 Sekunden ohne gesunde Antwort oder bei Prozessende Neustart durch systemd |
+| Betriebssystem | Bei vorhandenem Hardware-Watchdog: systemd bedient den Watchdog mit konfiguriertem Timeout von 10 Sekunden; bei einem Systemhänger soll der Pi neu starten |
+| USB-Audio | Blockierte Wiedergabe wird nach fünf Sekunden beendet und beim nächsten Impuls erneut versucht; Fehleranzeige am Alarm |
+
+Fehlendes WLAN oder fehlende NTP-Bestätigung sind erwartete Zustände und werden **nicht** mit einem Reboot bestraft. Die GUI zeigt einen Zeit-/Speicherfehler an; der Web-Supervisor wartet auf eine nutzbare Adresse. Ein lokaler HTTP-Status unter `/healthz` meldet ausschliesslich `ok` oder einen Fehler und unterliegt derselben LAN-Zugriffsbeschränkung. Externe Statusmeldungen sind erst für V0.6 geplant.
+
+### Stromausfall und Wiederherstellung
+
+- Ohne Batterie gibt es während des Stromausfalls keine Erinnerungen. Nach einem vollständigen Neustart muss NTP erneut erfolgreich sein; bis dahin bleibt die Alarmplanung inaktiv und das Display warnt.
+- Nach bestätigter Zeit im selben OS-Boot darf die GUI bei WLAN-Ausfall weiterlaufen, auch wenn nur die Anwendung neu startet. Eine Boot-ID verhindert, dass eine alte Bestätigung nach Stromausfall als frisch gilt.
+- Bereits bestätigte Ereignisse bleiben bestätigt. Noch frische offene Erinnerungen bis 90 Sekunden nach Fälligkeit werden wieder angezeigt; ältere, nicht bestätigte werden als verpasst erfasst. Nicht fällige Schlummerzeiten bleiben erhalten.
+- Der Scheduler speichert einen Fortschrittszeitpunkt transaktional, höchstens einmal pro Minute. Nach einem bereits erfolgten Scan werden Lücken bis zu 30 zurückliegende Kalendertage plus heute anhand der weiterhin aktiven, unveränderten Zeitpläne rekonstruiert. Beim ersten Start nach dem V0.3-Update beginnt die automatische Erfassung wie bisher mit gestern. Gelöschte/geänderte Zeitpläne und ältere Lücken lassen sich ohne frühere Konfigurationshistorie nicht vollständig rekonstruieren.
+- Der Grundbildschirm zeigt heute verpasste Erinnerungen; ältere Einträge im Verlauf (die letzten 30 Ereignisse).
+- Es wird keine tatsächliche Medikamenteneinnahme erkannt; nur die manuelle Bestätigung gespeichert.
+
+### Wartung und Tests
+
+```bash
+sudo systemctl restart medclock medclock-web
+journalctl -u medclock -u medclock-web -n 80 --no-pager
+```
+
+Bei Entwicklung per SSH zuerst `sudo systemctl stop medclock medclock-web` verwenden; danach sind die manuellen Startbefehle aus V0.3 weiterhin verfügbar.
+
+Tests ausschliesslich mit fiktiven Medikamenten durchführen und eine unabhängige Erinnerung nutzen:
+
+1. Neustart: Uhr, Touch, Audio und Webinterface müssen ohne SSH-Eingriff verfügbar sein.
+2. Absturztest: `sudo systemctl kill --kill-whom=main --signal=SIGKILL medclock.service`, nach etwa 10 Sekunden Status prüfen. Dasselbe für `medclock-web.service`.
+3. Hängertest: `sudo systemctl kill --kill-whom=main --signal=SIGSTOP medclock.service`, nach etwa 60 Sekunden Status und Journal prüfen; die GUI soll neu gestartet sein. Dasselbe für `medclock-web.service`. Falls nötig, Dienst manuell via `sudo systemctl restart ...` wiederherstellen.
+4. Netzteil-Ausfall mit fiktiven Terminen vor und während der Unterbrechung simulieren; nach neuem Start NTP, Verlauf und die nächste Erinnerung prüfen. Strom nicht während einer SD-Karten-Schreiboperation absichtlich trennen; zunächst mit geordnetem Shutdown testen.
+5. WLAN am Router kurz unterbrechen (nicht während eines echten Alarms). Die lokale Uhr und fiktive Erinnerung müssen weiterlaufen, das Webinterface nach Wiederverbindung zurückkehren.
+6. Hardware-Watchdog: Existenz des Geräts und aktive Konfiguration prüfen (keinen absichtlichen Kernelabsturz im Produktivbetrieb auslösen).
+
+Bei Problemen Autostart und unseren Hardware-Watchdog rückgängig machen:
+
+```bash
+sudo systemctl disable --now medclock medclock-web
+sudo rm -f /etc/systemd/system.conf.d/90-medclock-watchdog.conf
+sudo reboot
+```
+
+V0.4 wurde mit zehn automatisierten Tests, Python-Syntaxprüfung, Bash-Syntaxprüfung und `systemd-analyze verify` geprüft. Die systemd-Notify-Kommunikation und der HTTP-Healthcheck wurden im Test simuliert. Tatsächlicher Watchdog, Ganzeräteverhalten, GPIO, Flask/Waitress und ALSA sind auf dem Pi zu prüfen.
+
+### Roadmap (aktuell)
+
+- **V0.4** Betriebssicherheit und lokale Watchdogs.
+- **V0.5** WLAN-Einrichtung (Taster 4 mindestens 3 Sekunden, dann explizite Touch-Bestätigung), WPS bei Unterstützung, manuelle Bildschirmtastatur, temporär geschützter Hotspot und mDNS.
+- **V0.6** MedClock Monitor auf Infomaniak: ausgehender authentifizierter HTTPS-Keepalive, erwartete Erinnerungen und Empfang von Bestätigungsereignissen, Benachrichtigung bei Ausfall. Keine Fernverwaltung.
+- **V0.7** Manuelles Backup/Restore, optional verschlüsselt auf Infomaniak.
+- **V1.0** Dauertest und Fehlersimulation. Keine Batterie, kein Nachtmodus.
 
 ## V0.3: Zehn Alarmtöne und Lautstärke
 
@@ -339,7 +429,7 @@ Die physischen Taster in der beim Anwender verwendeten Einbaulage:
 | 1 | Lauter (+10 Prozentpunkte) | 27 |
 | 2 | Leiser (−10 Prozentpunkte) | 23 |
 | 3 | IP-Adresse für 10 Sekunden anzeigen | 22 (bestätigt) |
-| 4 | Noch unbelegt | — |
+| 4 | Geplant (V0.5): WLAN-Einrichtung nach langem Tastendruck und Bestätigung | — |
 
 GPIO 22 für Taster 3 wurde am Gerät bestätigt. Positionen von Taster 1 und 2 sind noch auf dem Pi zu prüfen. Bei abweichender Belegung können die Pins mit `--volume-up-button <GPIO>` und `--volume-down-button <GPIO>` geändert werden. `--no-volume-buttons` deaktiviert beide. Die Lautstärke wird für drei Sekunden auf der Uhr bzw. beim laufenden Alarm angezeigt und beim Hardware-Tastendruck direkt gespeichert. Ein aktiver Alarm wird durch die Taster nicht beendet.
 
@@ -428,7 +518,7 @@ Beispieltest: ein fiktives Medikament „Test A“ und „Test B“ auf dieselbe
 
 Syntax und automatisierte Tests für Gruppierung, Schlummerfunktion, persistente Bestätigung, verpasste Alarme, Seitenwechsel, Alarmpriorität und WAV-Format sind erfolgreich. Flask, die vollständige Darstellung, GPIO und die integrierte ALSA-Wiedergabe müssen auf dem Pi getestet werden.
 
-V0.2 ist ein Entwicklungsstand und noch kein zuverlässig validierter Medikamentenwecker. Es werden tägliche Zeiten unterstützt, keine individuellen Wochentage. Die Planung setzt eine bestätigte Systemzeit voraus. Beim Neustart werden über 90 Sekunden alte offene bzw. fällige verschobene Ereignisse als verpasst markiert, statt alte Alarme unbemerkt nachzuholen. Die automatische Nachverfolgung erfasst nur heute und gestern anhand der bekannten Konfiguration, keine längeren Offline-Lücken. Eingabebestätigung ist eine Benutzerangabe, kein Nachweis der tatsächlichen Einnahme. Eine unabhängige Erinnerung muss bis zur zuverlässigen Erprobung bestehen bleiben.
+V0.2 ist ein Entwicklungsstand und noch kein zuverlässig validierter Medikamentenwecker. Es werden tägliche Zeiten unterstützt, keine individuellen Wochentage. Die Planung setzt eine bestätigte Systemzeit voraus. Beim Neustart werden über 90 Sekunden alte offene bzw. fällige verschobene Ereignisse als verpasst markiert, statt alte Alarme unbemerkt nachzuholen. V0.2 erfasste nur heute und gestern. Ab V0.4 werden nach einem bereits erfolgten Scan bis zu 30 zurückliegende Kalendertage anhand der bekannten unveränderten Konfiguration rekonstruiert (siehe V0.4). Eingabebestätigung ist eine Benutzerangabe, kein Nachweis der tatsächlichen Einnahme. Eine unabhängige Erinnerung muss bis zur zuverlässigen Erprobung bestehen bleiben.
 
 ## Phase 3: Minimal Viable Product (MVP)
 
@@ -454,8 +544,8 @@ Designziel: minimalistisch und besonders seniorenfreundlich. Eine klare, kontras
 - [ ] Schlummerfunktion und wiederholte Erinnerungen
 - [ ] Lokale Speicherung von Einstellungen und Bestätigungen
 - [ ] Anzeige verpasster Erinnerungen
-- [ ] Helligkeit und optionaler Nachtmodus
-- [ ] Autostart und automatischer Neustart über systemd
+- [x] Reiner Netzbetrieb, Display dauerhaft an (kein Nachtmodus)
+- [x] Autostart und automatischer Neustart über systemd implementiert (V0.4; Pi-Test offen)
 - [ ] WLAN-Konfiguration, optionales WPS-Pairing und NTP-Synchronisationsstatus
 
 Erfasste Bestätigungen sind Benutzerangaben und kein Nachweis der tatsächlichen Medikamenteneinnahme.
@@ -482,12 +572,14 @@ Erfasste Bestätigungen sind Benutzerangaben und kein Nachweis der tatsächliche
 - [x] V0.2: End-to-End-Test auf dem Pi durch Anwender bestätigt
 - [x] V0.3: zehn WAV-Töne, Webauswahl, Lautstärketasten und Vier-Namen-Ansicht implementiert
 - [ ] V0.3: End-to-End-Test auf dem Pi
+- [x] V0.4: systemd-Einheiten, Watchdog und Recovery implementiert und automatisiert geprüft
+- [ ] V0.4: systemd- und Hardware-Watchdog-Test auf dem Pi
 - [ ] Neustart, Stromausfall, verpasste Alarme und Zeitumstellungen testen
 - [ ] WLAN-Wiederverbindung und Verhalten bei Internet-Ausfall verifizieren
 - [ ] Optional Read-only-Root-Dateisystem mit separatem beschreibbarem Datenbereich evaluieren
 - [ ] Gehäuse entwerfen und drucken
 
-WLAN bleibt sowohl während der Entwicklung als auch im Betrieb aktiv. Das Webinterface gehört zum MVP und ist in V0.2 ohne Passwort implementiert. Die Konfiguration soll vom Laptop im lokalen Netzwerk erfolgen, die alltägliche Bedienung am Gerät möglichst einfach bleiben. Zugriff von ausserhalb des Heimnetzes ist eine separate Entscheidung; den Webserver nicht direkt via Portweiterleitung im Internet exponieren.
+WLAN bleibt sowohl während der Entwicklung als auch im Betrieb aktiv. Das Webinterface gehört zum MVP und ist in V0.2 ohne Passwort implementiert. Die Konfiguration soll vom Laptop im lokalen Netzwerk erfolgen, die alltägliche Bedienung am Gerät möglichst einfach bleiben. Keine Fernverwaltung ausserhalb des Heimnetzes geplant. Den Webserver nicht direkt via Portweiterleitung im Internet exponieren.
 
 ## Zuverlässigkeit
 

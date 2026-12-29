@@ -2,10 +2,10 @@
 import tempfile
 import unittest
 import wave
-from datetime import datetime
+from datetime import datetime, timedelta, date
 from pathlib import Path
 
-from medclock_store import Store, ZONE, SNOOZE_SECONDS, Alarm
+from medclock_store import Store, ZONE, SNOOZE_SECONDS, Alarm, RECOVERY_DAYS
 from medclock_state import AppState
 from medclock_audio import make_tone, render_scaled
 from medclock_tones import TONE_OPTIONS, DEFAULT_TONE, DEFAULT_VOLUME, sound_path, MIN_VOLUME, MAX_VOLUME
@@ -35,6 +35,105 @@ class MedClockTests(unittest.TestCase):
             store.scan(now+11*3600)
             self.assertFalse(any("Test D" in r["names"] for r in store.history()))
             self.assertTrue(any(r["names"] == ["Test C"] and r["status"] == "missed" for r in store.history()))
+
+    def test_recovery_long_gap_and_no_duplicate(self):
+        now = datetime(2026, 12, 20, 8, 0, tzinfo=ZONE).timestamp()
+        with tempfile.TemporaryDirectory() as tmp:
+            s = Store(tmp)
+            s.save("A", "08:00", now=now-3600)
+            alarm = s.scan(now)[0]
+            s.resolve(alarm.id, "confirm", now+1)
+            # A second schedule added while the GUI is not running must
+            # never be recreated for days before its actual creation.
+            s.save("B", "08:00", now=now+3*86400+60)
+            resumed = now + 5*86400 + 30
+            s = Store(tmp)
+            s.recover(resumed)
+            alarm = s.scan(resumed)[0]
+            self.assertEqual(alarm.names, ("A", "B"))
+            rows = s.history()
+            self.assertEqual(len(rows), 6)
+            self.assertEqual(rows[-1]["status"], "confirmed")
+            self.assertEqual(rows[-1]["names"], ["A"])
+            self.assertEqual(rows[-2]["names"], ["A"])
+            self.assertEqual(rows[1]["names"], ["A", "B"])
+            self.assertTrue(all(row["status"] == "missed" for row in rows[1:-1]))
+            self.assertEqual(Store(tmp).scan(resumed+1)[0].id, alarm.id)
+            self.assertEqual(len(s.history()), 6)
+
+    def test_old_pending_and_snooze_recovery(self):
+        now = datetime(2026, 12, 29, 8, 0, tzinfo=ZONE).timestamp()
+        with tempfile.TemporaryDirectory() as tmp:
+            s = Store(tmp)
+            s.save("A", "08:00", now=now-3600)
+            alarm = s.scan(now)[0]
+            s.resolve(alarm.id, "snooze", now+10)
+            s = Store(tmp)
+            s.recover(now+100)
+            self.assertIsNone(s.scan(now+100)[0])
+            self.assertEqual(s.scan(now+10+SNOOZE_SECONDS)[0].id, alarm.id)
+            s.recover(now+10+SNOOZE_SECONDS+100)
+            self.assertIsNone(s.scan(now+10+SNOOZE_SECONDS+100)[0])
+            self.assertEqual(s.history()[0]["status"], "missed")
+
+    def test_recovery_bound(self):
+        now = datetime(2026, 9, 1, 8, 0, tzinfo=ZONE).timestamp()
+        with tempfile.TemporaryDirectory() as tmp:
+            s = Store(tmp)
+            s.save("A", "08:00", now=now-3600)
+            a = s.scan(now)[0]
+            s.resolve(a.id, "confirm", now+1)
+            resumed = datetime(2026, 12, 29, 10, 0, tzinfo=ZONE).timestamp()
+            s.scan(resumed)
+            rows = s.history(100)
+            self.assertEqual(len(rows), RECOVERY_DAYS+2)
+            self.assertEqual(rows[-1]["status"], "confirmed")
+            self.assertEqual(rows[-2]["day"], (date(2026,12,29)-timedelta(days=RECOVERY_DAYS)).isoformat())
+
+    def test_boot_scoped_clock_confirmation(self):
+        from unittest.mock import patch
+        import medclock_time
+        with tempfile.TemporaryDirectory() as tmp:
+            boot = Path(tmp) / "boot"
+            flag = Path(tmp) / "flag"
+            boot.write_text("boot-a")
+            with patch.object(medclock_time, "BOOT_ID", boot), patch.object(medclock_time, "SYNC_FLAG", flag):
+                self.assertFalse(medclock_time.confirmed_this_boot(tmp))
+                medclock_time.remember_confirmation(tmp)
+                self.assertTrue(medclock_time.confirmed_this_boot(tmp))
+                boot.write_text("boot-b")
+                self.assertFalse(medclock_time.confirmed_this_boot(tmp))
+                flag.touch()
+                self.assertTrue(medclock_time.confirmed_this_boot(tmp))
+
+    def test_systemd_notify_and_watchdog(self):
+        import os
+        from unittest.mock import patch, call
+        from medclock_watchdog import Watchdog
+        with patch.dict(os.environ, NOTIFY_SOCKET="@medclock-test", WATCHDOG_USEC="30000000", WATCHDOG_PID=str(os.getpid())):
+            with patch("medclock_watchdog.socket.socket") as socket_factory:
+                sock = socket_factory.return_value.__enter__.return_value
+                watchdog = Watchdog()
+                watchdog.ready("bereit")
+                watchdog.healthy()
+                sock.connect.assert_called_with("\0medclock-test")
+                self.assertEqual(sock.sendall.call_args_list,
+                                 [call(b"READY=1\nSTATUS=bereit"), call(b"WATCHDOG=1")])
+                self.assertGreater(watchdog.next_ping, 0)
+
+    def test_web_health_probe(self):
+        from unittest.mock import patch, MagicMock
+        from medclock_web_service import healthy
+        with patch("medclock_web_service.http.client.HTTPConnection") as cls:
+            conn = cls.return_value
+            conn.getresponse.return_value.status = 200
+            conn.getresponse.return_value.read.return_value = b"ok\n"
+            self.assertTrue(healthy("127.0.0.1", 8080))
+            conn.request.assert_called_with("GET", "/healthz")
+            conn.getresponse.return_value.status = 500
+            self.assertFalse(healthy("127.0.0.1", 8080))
+            conn.request.side_effect = OSError("down")
+            self.assertFalse(healthy("127.0.0.1", 8080))
 
     def test_paging_and_alarm_priority(self):
         state = AppState()

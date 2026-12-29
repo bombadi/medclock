@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""MedClock V0.3 — on-device reminder and alarm prototype."""
+"""MedClock V0.4 — on-device reminder and alarm prototype."""
 
 import argparse
 from datetime import datetime
@@ -16,6 +16,9 @@ from medclock_network import IPButton, local_ipv4
 from medclock_store import Store, data_dir, ZONE
 from medclock_audio import AlarmAudio
 from medclock_tones import VOLUME_STEP
+from medclock_time import confirmed_this_boot, remember_confirmation
+from medclock_watchdog import Watchdog
+import signal
 from medclock_ui import MedClockUI
 from touch_test import find_touch_device, map_touch
 from evdev import ecodes
@@ -24,9 +27,8 @@ from evdev import ecodes
 class TimeConfirmation:
     """Asynchronous check for a successful time sync since startup.
 
-    A successful check is retained for this running instance if Wi-Fi drops.
-    This is deliberately only a display status for the prototype; a real
-    alarm engine will need an explicit time-validity policy.
+    After NTP confirmation, validity is retained for the current OS boot.
+    A full reboot requires new NTP confirmation.
     """
 
     def __init__(self):
@@ -40,7 +42,7 @@ class TimeConfirmation:
         if self.confirmed:
             return False
         now = time.monotonic()
-        if Path("/run/systemd/timesync/synchronized").exists():
+        if confirmed_this_boot():
             self.confirmed = True
         elif self.process is not None:
             if self.process.poll() is not None:
@@ -61,6 +63,8 @@ class TimeConfirmation:
                 self.process = None
         if self.confirmed and self.process is not None:
             self.close()
+        if self.confirmed and not old:
+            remember_confirmation()
         return self.confirmed != old
 
     def close(self):
@@ -159,6 +163,12 @@ def main():
     if not args.preview_dir and os.geteuid() == 0:
         parser.error("Bitte als normaler Benutzer ohne sudo starten; GUI und Webinterface teilen dieselbe Datenbank.")
 
+    # Graceful systemd shutdown (including cleanup of ALSA/GPIO).
+    def terminate(_signum, _frame):
+        raise KeyboardInterrupt
+
+    signal.signal(signal.SIGTERM, terminate)
+    watchdog = Watchdog()
     pygame.font.init()
     touch = None
     ip_button = None
@@ -193,7 +203,7 @@ def main():
                     print(f"Lautstärke {delta:+}%: BCM GPIO {pin}", flush=True)
                 except Exception as exc:
                     print(f"WARNING: Volume button GPIO {pin} unavailable: {exc}", flush=True)
-        print(f"MedClock V0.3: {args.device}, {touch.name}")
+        print(f"MedClock V0.4: {args.device}, {touch.name}")
         print("Experimental reminder prototype. Ctrl+C ends the program.")
         try:
             store = Store()
@@ -207,6 +217,8 @@ def main():
         acknowledgement_failed = False
 
         previous = None
+        ready = False
+        last_status = None
         while True:
             clock.poll()
             tick = time.monotonic()
@@ -246,9 +258,11 @@ def main():
                         audio = AlarmAudio(store.directory, args.audio_device)
                     except OSError:
                         pass
+                audio_settings_ok = False
                 if store is not None:
                     try:
                         state.alarm_tone, state.volume = store.audio_settings()
+                        audio_settings_ok = True
                     except (OSError, sqlite3.Error) as exc:
                         state.storage_error = True
                         print(f"WARNING: Cannot read audio settings: {exc}", flush=True)
@@ -261,7 +275,7 @@ def main():
                         alarm, state.next_label, state.missed_today = store.scan(wall)
                         if state.set_alarm(alarm):
                             controller.pressed = None
-                        state.storage_error = acknowledgement_failed
+                        state.storage_error = acknowledgement_failed or not audio_settings_ok
                     except (OSError, sqlite3.Error, ValueError) as exc:
                         state.storage_error = True
                         print(f"WARNING: Reminder storage unavailable: {exc}", flush=True)
@@ -299,6 +313,19 @@ def main():
             readable, _, _ = select.select([touch.fd], [], [], 0.1)
             if readable:
                 controller.read()
+            # A hung event loop, database access or framebuffer write cannot
+            # be hidden by a watchdog thread.
+            status = ("Speicherfehler" if state.storage_error else
+                      "Warte auf NTP" if not clock.confirmed else
+                      "Tonfehler" if state.audio_failed else
+                      "Erinnerungen aktiv" if recovered else "Initialisierung")
+            if not ready:
+                watchdog.ready(status)
+                ready = True
+            elif status != last_status:
+                watchdog.status(status)
+            last_status = status
+            watchdog.healthy()
     except KeyboardInterrupt:
         print("\nMedClock stopped.")
     finally:
