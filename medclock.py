@@ -11,6 +11,7 @@ import time
 
 from display_test import framebuffer_stride, frame_bytes, write_frame, pygame
 from medclock_state import AppState
+from medclock_network import IPButton, local_ipv4
 from medclock_ui import MedClockUI
 from touch_test import find_touch_device, map_touch
 from evdev import ecodes
@@ -128,9 +129,9 @@ class TouchController:
 
 def previews(ui, directory):
     directory.mkdir(parents=True, exist_ok=True)
-    for screen in ("home", "menu", "test_alarm", "result", "time_status"):
-        state = AppState(screen=screen, result="Test bestätigt")
-        surface = ui.draw(state, datetime.now(), True)
+    for screen in ("home", "menu", "test_alarm", "result", "time_status", "ip"):
+        state = AppState(screen=screen, result="Test bestätigt", ip_address="192.0.2.10")
+        surface = ui.draw(state, datetime.now(), True, ip_seconds=10 if screen == "ip" else 0)
         pygame.image.save(surface, str(directory / f"{screen}.png"))
     print(f"Preview PNGs saved to {directory}")
 
@@ -139,11 +140,15 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--device", default="/dev/fb1")
     parser.add_argument("--input", help="Touch event device (auto-detected by default)")
+    parser.add_argument("--ip-button", type=int, default=22, help="BCM GPIO number for the IP button")
+    parser.add_argument("--no-ip-button", action="store_true", help="Disable the physical IP button")
+    parser.add_argument("--network-interface", default="wlan0", help="Network interface for the IP view")
     parser.add_argument("--preview-dir", type=Path, help="Save UI PNGs instead of opening hardware")
     args = parser.parse_args()
 
     pygame.font.init()
     touch = None
+    ip_button = None
     fd = None
     clock = TimeConfirmation()
     try:
@@ -157,17 +162,39 @@ def main():
         fd = os.open(args.device, os.O_WRONLY)
         state = AppState()
         controller = TouchController(touch, state)
+        if not args.no_ip_button:
+            try:
+                ip_button = IPButton(args.ip_button)
+                print(f"IP button: BCM GPIO {args.ip_button}")
+            except Exception as exc:
+                # The clock and touch UI must still work if a GPIO is unavailable.
+                print(f"WARNING: IP button unavailable: {exc}", flush=True)
         print(f"MedClock V0.1 UI prototype: {args.device}, {touch.name}")
         print("No real reminders. Ctrl+C ends the prototype.")
 
         previous = None
         while True:
             clock.poll()
+            tick = time.monotonic()
+            if state.expire_ip(tick):
+                controller.pressed = None
+            if ip_button is not None:
+                while ip_button.consume_press():
+                    # Do not hide an active alarm, even in this UI prototype.
+                    if state.screen in ("home", "menu", "time_status"):
+                        address = local_ipv4(args.network_interface)
+                    else:
+                        address = ""
+                    if state.toggle_ip(time.monotonic(), address):
+                        controller.pressed = None
+            tick = time.monotonic()
             now = datetime.now()
+            ip_seconds = state.ip_seconds_left(tick)
             current = (state.screen, state.result, controller.pressed,
-                       clock.confirmed, now.strftime("%Y-%m-%d %H:%M"))
+                       clock.confirmed, now.strftime("%Y-%m-%d %H:%M"),
+                       state.ip_address, ip_seconds)
             if current != previous:
-                surface = ui.draw(state, now, clock.confirmed, controller.pressed)
+                surface = ui.draw(state, now, clock.confirmed, controller.pressed, ip_seconds)
                 write_frame(fd, frame_bytes(surface, stride))
                 previous = current
 
@@ -178,6 +205,8 @@ def main():
         print("\nMedClock stopped.")
     finally:
         clock.close()
+        if ip_button is not None:
+            ip_button.close()
         if fd is not None:
             os.close(fd)
         if touch is not None:
