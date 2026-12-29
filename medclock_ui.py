@@ -1,6 +1,7 @@
 """Senior-friendly 320x240 MedClock visual prototype, using RGB565."""
 
 from display_test import HEIGHT, WIDTH, MASKS, pygame
+from datetime import date
 
 BG = (13, 22, 33)
 TEXT = (245, 249, 252)
@@ -18,29 +19,37 @@ class MedClockUI:
         for size in (20, 23, 27, 31, 36, 40, 94):
             self.fonts[size] = pygame.font.Font(None, size)
 
-    def text(self, surface, value, center, size, color=TEXT):
+    def text(self, surface, value, center, size, color=TEXT, max_width=None):
         font = self.fonts[size]
         rendered = font.render(value, True, color)
         # Keep long strings inside the display, including translated labels.
-        if rendered.get_width() > WIDTH - 20:
-            ratio = (WIDTH - 20) / rendered.get_width()
+        limit = max_width or WIDTH - 20
+        if rendered.get_width() > limit:
+            ratio = limit / rendered.get_width()
             rendered = pygame.transform.smoothscale(
-                rendered, (WIDTH - 20, max(1, round(rendered.get_height() * ratio)))
+                rendered, (limit, max(1, round(rendered.get_height() * ratio)))
             )
         surface.blit(rendered, rendered.get_rect(center=center))
 
     def button(self, surface, button, pressed):
         rect = pygame.Rect(button.rect)
-        if button.primary:
+        if button.warning:
+            fill = (235, 181, 74) if pressed else WARNING
+            color = (46, 32, 7)
+        elif button.primary:
             fill = (124, 203, 157) if pressed else ACCENT
             color = ACCENT_TEXT
         else:
             fill = (75, 99, 123) if pressed else SECONDARY_BUTTON
             color = TEXT
         pygame.draw.rect(surface, fill, rect, border_radius=9)
-        if not button.primary:
+        if not button.primary and not button.warning:
             pygame.draw.rect(surface, (116, 145, 171), rect, 2, border_radius=9)
-        self.text(surface, button.label, rect.center, 36, color)
+        if button.subtitle:
+            self.text(surface, button.label, (rect.centerx, rect.y + 17), 31, color, rect.width - 12)
+            self.text(surface, button.subtitle, (rect.centerx, rect.y + 38), 23, color, rect.width - 12)
+        else:
+            self.text(surface, button.label, rect.center, 36, color, rect.width - 12)
 
     def draw(self, state, now, time_confirmed, pressed=None, ip_seconds=0, volume_feedback=False):
         surface = pygame.Surface((WIDTH, HEIGHT), 0, 16, MASKS)
@@ -48,8 +57,12 @@ class MedClockUI:
 
         if state.screen == "home":
             date = f"{DAYS[now.weekday()]}, {now:%d.%m.%Y}" if time_confirmed else "Zeit nicht bestätigt"
-            self.text(surface, date, (160, 20), 31 if time_confirmed else 23,
-                      SECONDARY if time_confirmed else WARNING)
+            if volume_feedback:
+                self.text(surface, "Tonfehler – USB prüfen" if state.audio_failed else f"Lautstärke: {state.volume} %",
+                          (160, 20), 27 if state.audio_failed else 31, WARNING if state.audio_failed else ACCENT)
+            else:
+                self.text(surface, date, (160, 20), 31 if time_confirmed else 23,
+                          SECONDARY if time_confirmed else WARNING)
             self.text(surface, now.strftime("%H:%M") if time_confirmed else "--:--",
                       (160, 76), 94)
             pygame.draw.line(surface, SECONDARY_BUTTON, (16, 116), (304, 116))
@@ -60,12 +73,8 @@ class MedClockUI:
                 self.text(surface, "Erinnerungen", (160, 138), 27, WARNING)
                 self.text(surface, "noch nicht aktiv", (160, 159), 23, WARNING)
             elif state.missed_today:
-                self.text(surface, f"Heute verpasst: {state.missed_today}", (160, 138), 27, WARNING)
-                self.text(surface, f"Nächste: {state.next_label}" if state.next_label else "Keine weitere eingerichtet",
-                          (160, 159), 23, SECONDARY)
-            elif volume_feedback:
-                self.text(surface, "Lautstärke", (160, 138), 23)
-                self.text(surface, f"{state.volume} %", (160, 160), 31, ACCENT)
+                # The warning is now a large touch button, drawn below.
+                pass
             elif state.next_label:
                 self.text(surface, "Nächste Erinnerung", (160, 138), 23)
                 self.text(surface, state.next_label, (160, 160), 31, ACCENT)
@@ -75,6 +84,35 @@ class MedClockUI:
 
         elif state.screen == "menu":
             self.text(surface, f"Lautstärke {state.volume} %" if volume_feedback else "Menü", (160, 23), 31 if volume_feedback else 40)
+
+        elif state.screen == "volume":
+            self.text(surface, "Tonfehler – USB prüfen" if state.audio_failed else "Lautstärke",
+                      (160, 16), 23 if state.audio_failed else 27, WARNING if state.audio_failed else SECONDARY)
+            self.text(surface, f"{state.volume} %", (160, 44), 40, ACCENT)
+
+        elif state.screen == "history":
+            page = state.history_page()
+            if page is None and volume_feedback:
+                self.text(surface, f"Lautstärke: {state.volume} %", (160, 15), 27, ACCENT)
+            if state.history_error:
+                self.text(surface, "Verlauf nicht verfügbar", (160, 48), 27, WARNING)
+                self.text(surface, "Speicher prüfen", (160, 79), 23, SECONDARY)
+            elif page is None:
+                self.text(surface, "Heute nichts verpasst" if state.history_mode == "missed" else "Keine Einträge",
+                          (160, 65), 31, SECONDARY)
+            else:
+                labels = {"missed": "Verpasst", "confirmed": "Bestätigt", "pending": "Offen", "snoozed": "Verschoben"}
+                color = WARNING if page.status == "missed" else (ACCENT if page.status == "confirmed" else TEXT)
+                header = f"Lautstärke: {state.volume} %" if volume_feedback else f"{labels.get(page.status, page.status)}  ({state.history_index + 1}/{len(state.history_pages)})"
+                self.text(surface, header, (160, 15), 27, ACCENT if volume_feedback else color)
+                try:
+                    day = date.fromisoformat(page.day).strftime("%d.%m.%Y")
+                except ValueError:
+                    day = page.day
+                self.text(surface, f"{day}  {page.hhmm}", (160, 43), 27, SECONDARY)
+                positions = {1: (84,), 2: (71, 100), 3: (66, 88, 110)}
+                for name, y in zip(page.names, positions.get(len(page.names), ())):
+                    self.text(surface, name, (160, y), 31 if len(page.names) < 3 else 23)
 
         elif state.screen == "alarm":
             header = f"Erinnerung {state.alarm.hhmm}"
@@ -99,17 +137,18 @@ class MedClockUI:
                 self.text(surface, name, (160, y), font_size)
 
         elif state.screen == "test_alarm":
-            self.text(surface, "TESTALARM", (160, 22), 27, WARNING)
-            self.text(surface, "Medikamente", (160, 55), 40)
-            self.text(surface, "Tonfehler – USB prüfen" if state.audio_failed else (f"Lautstärke {state.volume} %" if volume_feedback else "Nur ein Test"), (160, 86), 23, WARNING)
+            self.text(surface, "TESTALARM", (160, 30), 36, WARNING)
+            self.text(surface, f"Lautstärke {state.volume} %", (160, 80), 31, ACCENT)
+            self.text(surface, "Tonfehler – USB prüfen" if state.audio_failed else "Keine Einnahme gespeichert",
+                      (160, 125), 23, WARNING if state.audio_failed else SECONDARY)
 
         elif state.screen == "result":
-            self.text(surface, state.result, (160, 43), 36, ACCENT)
+            self.text(surface, f"Lautstärke: {state.volume} %" if volume_feedback else state.result, (160, 43), 36, ACCENT)
             self.text(surface, "Keine Einnahme", (160, 100), 27)
             self.text(surface, "gespeichert.", (160, 129), 27)
 
         elif state.screen == "ip":
-            self.text(surface, "IP-Adresse", (160, 30), 40)
+            self.text(surface, f"Lautstärke: {state.volume} %" if volume_feedback else "IP-Adresse", (160, 30), 31 if volume_feedback else 40)
             if state.ip_address:
                 self.text(surface, state.ip_address, (160, 105), 40, ACCENT)
                 self.text(surface, "WLAN", (160, 143), 23, SECONDARY)
@@ -120,7 +159,7 @@ class MedClockUI:
             self.text(surface, "oder Taster erneut drücken", (160, 214), 20, SECONDARY)
 
         elif state.screen == "time_status":
-            self.text(surface, "Zeitstatus", (160, 26), 40)
+            self.text(surface, f"Lautstärke: {state.volume} %" if volume_feedback else "Zeitstatus", (160, 26), 31 if volume_feedback else 40)
             if time_confirmed:
                 self.text(surface, "Zeit bestätigt", (160, 77), 36, ACCENT)
                 self.text(surface, "Seit Gerätestart", (160, 118), 27, SECONDARY)

@@ -135,6 +135,70 @@ class MedClockTests(unittest.TestCase):
             conn.request.side_effect = OSError("down")
             self.assertFalse(healthy("127.0.0.1", 8080))
 
+    def test_missed_history_read_only_and_paged(self):
+        now = datetime(2026, 12, 29, 8, 0, tzinfo=ZONE).timestamp()
+        with tempfile.TemporaryDirectory() as tmp:
+            s = Store(tmp)
+            for name in ("A", "B", "C", "D"):
+                s.save(name, "08:00", now=now-3600)
+            s.scan(now+120)
+            rows = s.history(limit=1440, status="missed", day="2026-12-29")
+            self.assertEqual(len(rows), 1)
+            self.assertEqual(s.history(status="confirmed"), [])
+            self.assertEqual(s.history(day="2026-12-28"), [])
+            state = AppState(missed_today=1, next_label="18:00")
+            self.assertEqual(state.button_at((150, 146)), "history_missed")
+            self.assertTrue(state.activate("history_missed"))
+            self.assertEqual(state.history_request, "missed")
+            state.set_history(rows)
+            self.assertEqual(state.history_page().names, ("A","B","C"))
+            self.assertTrue(state.activate("history_next"))
+            self.assertEqual(state.history_page().names, ("D",))
+            self.assertFalse(state.activate("alarm_confirm"))
+            self.assertIsNone(state.action_request)
+            self.assertTrue(state.activate("history_back"))
+            self.assertEqual(state.screen, "home")
+            self.assertEqual(s.history()[0]["status"], "missed")
+
+    def test_volume_feedback_and_alarm_priority(self):
+        state = AppState(missed_today=1)
+        self.assertTrue(state.activate("menu"))
+        self.assertTrue(state.activate("volume"))
+        self.assertTrue(state.activate("volume_up"))
+        self.assertEqual(state.volume_request, 10)
+        state.volume_changed(DEFAULT_TONE, 45, 100)
+        self.assertEqual(state.volume, 45)
+        self.assertEqual(state.sound_key(101), ("volume", 1))
+        self.assertIsNone(state.sound_key(103))
+        state.volume_changed(DEFAULT_TONE, 55, 104)
+        self.assertEqual(state.sound_key(105), ("volume", 2))
+        self.assertTrue(state.activate("test_alarm"))
+        self.assertEqual(state.sound_key(105), "test")
+        state.volume_changed(DEFAULT_TONE, 65, 106)
+        self.assertEqual(state.sound_key(106), "test")
+        self.assertTrue(state.activate("volume"))
+        self.assertIsNone(state.sound_key(107))
+        state.volume_changed(DEFAULT_TONE, 55, 108)
+        state.set_alarm(Alarm(2, "2026-12-29", "09:00", ("A",), "pending"))
+        self.assertEqual(state.sound_key(109), 2)
+        state.volume_changed(DEFAULT_TONE, 65, 109)
+        self.assertEqual(state.sound_key(110), 2)
+        state.set_alarm(None)
+        self.assertIsNone(state.sound_key(110))
+
+    def test_menu_and_layout_hit_targets(self):
+        state = AppState(screen="menu")
+        self.assertEqual([b.action for b in state.buttons()],
+                         ["history_all", "volume", "time_status", "home"])
+        for screen in ("home", "menu", "volume", "test_alarm", "history"):
+            state.screen = screen
+            for button in state.buttons():
+                x,y,w,h = button.rect
+                self.assertGreaterEqual(w, 44)
+                self.assertGreaterEqual(h, 44)
+                self.assertTrue(0 <= x < x+w <= 320 and 0 <= y < y+h <= 240)
+                self.assertEqual(state.button_at((x+w//2, y+h//2)), button.action)
+
     def test_paging_and_alarm_priority(self):
         state = AppState()
         state.set_alarm(Alarm(1, "2026-12-29", "08:00", ("A", "B", "C", "D", "E"), "pending"))

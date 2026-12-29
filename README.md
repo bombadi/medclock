@@ -2,9 +2,9 @@
 
 Ein eigenständiger Medikamentenwecker mit Raspberry Pi Zero W, 2,8″ Adafruit PiTFT-Touchscreen und WLAN-basierter Zeitsynchronisation (NTP).
 
-**Projektstatus:** V0.4 – systemd-Autostart, Software-Watchdogs, separat zu prüfender Hardware-Watchdog und Wiederherstellung nach Stromausfall implementiert. Automatisierte Tests erfolgreich; systemd und Hardware auf dem Pi noch zu bestätigen. V0.2 wurde auf dem Pi bestätigt.
+**Projektstatus:** V0.4.2 – hörbare Lautstärke-Rückmeldung, direkt antippbare verpasste Erinnerungen und aufgeräumtes Menü implementiert. V0.4.1: GUI und Webserver unter systemd auf dem Pi erfolgreich gestartet; Hardware-Watchdog vorerst deaktiviert. Die Lautstärketaster ändern auf dem Pi nach Anwenderbestätigung die gespeicherte Lautstärke in 10-Prozentpunkt-Schritten. V0.4.2: 13 automatisierte Tests bestanden; Anzeige und Tonausgabe noch auf dem Pi prüfen.
 
-**Aktuelle Installation/Update:** siehe [V0.4 – Betriebssicherheit](#v04--betriebssicherheit).
+**Aktuelle Installation:** siehe [V0.4 – Betriebssicherheit](#v04--betriebssicherheit). **Update bei bereits eingerichteten Diensten:** siehe V0.4.2.
 
 ## Ziel
 
@@ -315,6 +315,28 @@ alsamixer -c 0
 
 Für den späteren Alarm sollte die Applikation das USB-Audiogerät über seine Karte-ID ansprechen (nicht ausschliesslich über eine wechselnde Kartennummer). Der integrierte Alarmton mit Start, Stopp, Wiederholung und Lautstärke ist seit V0.3 implementiert.
 
+## V0.4.2 – Lautstärke und Erinnerungsverlauf
+
+- Physische Taster 1 und 2 speichern die Lautstärke in 10-Prozentpunkt-Schritten. Beim Verstellen erscheint die Lautstärke drei Sekunden lang in der Kopfzeile, auch wenn Erinnerungen verpasst wurden. Im Ruhezustand wird der aktuelle Alarmton einmal kurz mit der neuen Lautstärke abgespielt; laufende Medikamentenerinnerungen haben immer Vorrang.
+- Auf dem Grundbildschirm wird „Verpasst: n“ als grosse gelbe Schaltfläche angezeigt. Antippen öffnet die Details aller heute verpassten Gruppen mit Datum, Uhrzeit und Medikamentennamen; „Vorher“ und „Weiter“ blättern bei Bedarf. Das Anschauen verändert den Einnahmestatus nicht.
+- Menü: **Verlauf** (letzte 30 Ereignisse), **Ton & Lautstärke** (Touch-Taster Leiser/Lauter, Testalarm mit separatem Stopptaster), **Zeitstatus**, **Zur Uhr**.
+- Ein Testton oder der Testalarm schreibt keine Einnahmebestätigung. Bei einer echten Erinnerung wird jede Testwiedergabe abgelöst.
+
+### Update bei bereits eingerichteten systemd-Diensten
+
+```bash
+cd ~/medclock
+git pull --ff-only
+sync
+python3 -m unittest -v test_medclock
+sudo systemctl restart medclock medclock-web
+systemctl status medclock medclock-web --no-pager
+```
+
+Die vorhandene SQLite-Datenbank und die systemd-Konfiguration bleiben unverändert. Kein Neustart des gesamten Pi oder erneutes Installationsskript erforderlich. Der Hardware-Watchdog wird nicht verändert.
+
+13 automatisierte Tests erfolgreich (unter anderem Verlauf, Navigation, Touch-Zielgrössen und Lautstärkevorschau mit Alarmpriorität); Pygame-Darstellung und tatsächliche Tonausgabe auf dem Pi prüfen.
+
 ## V0.4 – Betriebssicherheit
 
 Der Wecker bleibt **rein lokal funktionsfähig**; Webserver und GUI starten unabhängig voneinander und ohne Desktop. Alle Dienste laufen unter dem bisherigen normalen Benutzer; die vorhandene SQLite-Datenbank und Alarmtöne bleiben erhalten.
@@ -447,7 +469,7 @@ Die physischen Taster in der beim Anwender verwendeten Einbaulage:
 | 3 | IP-Adresse für 10 Sekunden anzeigen | 22 (bestätigt) |
 | 4 | Geplant (V0.5): WLAN-Einrichtung nach langem Tastendruck und Bestätigung | — |
 
-GPIO 22 für Taster 3 wurde am Gerät bestätigt. Positionen von Taster 1 und 2 sind noch auf dem Pi zu prüfen. Bei abweichender Belegung können die Pins mit `--volume-up-button <GPIO>` und `--volume-down-button <GPIO>` geändert werden. `--no-volume-buttons` deaktiviert beide. Die Lautstärke wird für drei Sekunden auf der Uhr bzw. beim laufenden Alarm angezeigt und beim Hardware-Tastendruck direkt gespeichert. Ein aktiver Alarm wird durch die Taster nicht beendet.
+GPIO 22 für Taster 3 wurde am Gerät bestätigt. Der Anwender bestätigte die Änderung der gespeicherten Lautstärke über die physischen Taster in 10-Prozentpunkt-Schritten. Bei abweichender Belegung können die Pins mit `--volume-up-button <GPIO>` und `--volume-down-button <GPIO>` geändert werden. `--no-volume-buttons` deaktiviert beide. Seit V0.4.2 wird die Lautstärke auch bei verpassten Erinnerungen für drei Sekunden auf der Uhr bzw. beim laufenden Alarm angezeigt, direkt gespeichert und im Ruhezustand kurz vorgespielt. Ein aktiver Alarm wird durch die Taster nicht beendet.
 
 Die Alarmanzeige zeigt bei Bedarf bis zu vier Medikamentennamen pro Bildschirm. Bei längeren Gruppen führt „Weiter“ zur nächsten Seite; erst auf der letzten Seite steht „Eingenommen“ zur Bestätigung der gemeinsamen Gruppe.
 
@@ -522,7 +544,7 @@ Im Webbrowser am Laptop die vom Webserver ausgegebene Adresse öffnen, z.B. `htt
 
 Medikamente mit identischer täglicher Uhrzeit werden in einer einzigen persistenten Alarmgruppe zusammengefasst. Die Gruppe zeigt die Namen (bis zu vier pro Seite seit V0.3) und wird einmal bestätigt. **Später (5 Min.)** setzt die Erinnerung um fünf Minuten aus. Dabei wird die Gruppe nicht als bestätigt gespeichert.
 
-Der USB-Lautsprecher spielt den global gewählten originalen Alarmton über `aplay -D plughw:CARD=Device,DEV=0`. Die Wiedergabe wiederholt sich etwa alle sechs Sekunden und stoppt bei Bestätigung oder Verschieben. Der Menüpunkt Testalarm spielt ebenfalls den Ton, speichert aber nichts. Ein Audiofehler wird auf der Alarmansicht angezeigt.
+Der USB-Lautsprecher spielt den global gewählten originalen Alarmton über `aplay -D plughw:CARD=Device,DEV=0`. Die Wiedergabe wiederholt sich etwa alle sechs Sekunden und stoppt bei Bestätigung oder Verschieben. Der Testalarm unter Menü → Ton & Lautstärke spielt ebenfalls den Ton, speichert aber keine Einnahmebestätigung. Ein Audiofehler wird auf der Alarmansicht angezeigt.
 
 Beispieltest: ein fiktives Medikament „Test A“ und „Test B“ auf dieselbe Uhrzeit in der nächsten Minute setzen, auf Alarmgruppe warten, Verschieben oder Eingenommen testen. Danach die Testeinträge löschen.
 
@@ -587,9 +609,11 @@ Erfasste Bestätigungen sind Benutzerangaben und kein Nachweis der tatsächliche
 - [x] V0.2: tägliche Alarmplanung, Signalton, gemeinsames Bestätigen, Webinterface und persistente SQLite-Ereignisse implementiert
 - [x] V0.2: End-to-End-Test auf dem Pi durch Anwender bestätigt
 - [x] V0.3: zehn WAV-Töne, Webauswahl, Lautstärketasten und Vier-Namen-Ansicht implementiert
-- [ ] V0.3: End-to-End-Test auf dem Pi
+- [ ] V0.3: vollständiger End-to-End-Test auf dem Pi (Lautstärketaster/Persistenz bestätigt)
 - [x] V0.4: systemd-Einheiten, Watchdog und Recovery implementiert und automatisiert geprüft
-- [ ] V0.4: systemd- und Hardware-Watchdog-Test auf dem Pi
+- [x] V0.4.1: Start beider systemd-Dienste auf dem Pi bestätigt
+- [ ] V0.4: Neustart- und Software-Watchdog-Fehlersimulation auf dem Pi; Hardware-Watchdog separat prüfen
+- [x] V0.4.2: Verlauf und hörbare Lautstärke-Rückmeldung implementiert, 13 automatisierte Tests bestanden
 - [ ] Neustart, Stromausfall, verpasste Alarme und Zeitumstellungen testen
 - [ ] WLAN-Wiederverbindung und Verhalten bei Internet-Ausfall verifizieren
 - [ ] Optional Read-only-Root-Dateisystem mit separatem beschreibbarem Datenbereich evaluieren

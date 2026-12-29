@@ -229,10 +229,19 @@ class Store:
             if result.rowcount != 1:
                 raise RuntimeError("Erinnerung nicht mehr verfügbar.")
 
-    def history(self, limit=30):
+    def history(self, limit=30, status=None, day=None):
+        conditions, values = [], []
+        if status is not None:
+            conditions.append("status=?")
+            values.append(status)
+        if day is not None:
+            conditions.append("day=?")
+            values.append(day)
+        where = " WHERE " + " AND ".join(conditions) if conditions else ""
         with self.connection() as db:
             result = []
-            for row in db.execute("SELECT * FROM occurrences ORDER BY scheduled_at DESC,id DESC LIMIT ?", (limit,)):
+            for row in db.execute("SELECT * FROM occurrences" + where +
+                                  " ORDER BY scheduled_at DESC,id DESC LIMIT ?", (*values, limit)):
                 entry = dict(row)
                 entry["names"] = json.loads(entry.pop("names_json"))
                 result.append(entry)

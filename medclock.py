@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""MedClock V0.4 — on-device reminder and alarm prototype."""
+"""MedClock V0.4.2 — on-device reminder and alarm prototype."""
 
 import argparse
 from datetime import datetime
@@ -137,8 +137,10 @@ class TouchController:
 
 def previews(ui, directory):
     directory.mkdir(parents=True, exist_ok=True)
-    for screen in ("home", "menu", "test_alarm", "result", "time_status", "ip"):
+    for screen in ("home", "menu", "volume", "test_alarm", "result", "time_status", "ip", "history"):
         state = AppState(screen=screen, result="Test bestätigt", ip_address="192.0.2.10")
+        if screen == "history":
+            state.set_history([{"day": "2026-12-29", "hhmm": "08:00", "status": "missed", "names": ["Beispiel A", "Beispiel B"]}])
         surface = ui.draw(state, datetime.now(ZONE), True, ip_seconds=10 if screen == "ip" else 0)
         pygame.image.save(surface, str(directory / f"{screen}.png"))
     print(f"Preview PNGs saved to {directory}")
@@ -203,7 +205,7 @@ def main():
                     print(f"Lautstärke {delta:+}%: BCM GPIO {pin}", flush=True)
                 except Exception as exc:
                     print(f"WARNING: Volume button GPIO {pin} unavailable: {exc}", flush=True)
-        print(f"MedClock V0.4: {args.device}, {touch.name}")
+        print(f"MedClock V0.4.2: {args.device}, {touch.name}")
         print("Experimental reminder prototype. Ctrl+C ends the program.")
         try:
             store = Store()
@@ -215,6 +217,18 @@ def main():
         next_scan = 0.0
         recovered = False
         acknowledgement_failed = False
+
+        def change_volume(delta):
+            if store is None:
+                state.storage_error = True
+                return
+            try:
+                tone, volume = store.adjust_volume(delta)
+                state.volume_changed(tone, volume, time.monotonic())
+                print(f"Lautstärke: {volume} %", flush=True)
+            except (OSError, sqlite3.Error, ValueError) as exc:
+                state.storage_error = True
+                print(f"WARNING: Cannot save volume: {exc}", flush=True)
 
         previous = None
         ready = False
@@ -237,15 +251,23 @@ def main():
                 next_scan = 0
             for button, delta in volume_buttons:
                 while button.consume_press():
+                    change_volume(delta)
+            if state.volume_request:
+                delta, state.volume_request = state.volume_request, 0
+                change_volume(delta)
+            if state.history_request is not None:
+                try:
                     if store is None:
-                        state.storage_error = True
-                        continue
-                    try:
-                        state.alarm_tone, state.volume = store.adjust_volume(delta)
-                        state.volume_until = time.monotonic() + 3
-                    except (OSError, sqlite3.Error, ValueError) as exc:
-                        state.storage_error = True
-                        print(f"WARNING: Cannot save volume: {exc}", flush=True)
+                        raise RuntimeError("Speicher nicht verfügbar")
+                    if state.history_request == "missed":
+                        rows = store.history(limit=1440, status="missed",
+                                             day=datetime.now(ZONE).date().isoformat())
+                    else:
+                        rows = store.history()
+                    state.set_history(rows)
+                except (OSError, sqlite3.Error, RuntimeError, ValueError) as exc:
+                    state.set_history((), error=True)
+                    print(f"WARNING: Cannot read history: {exc}", flush=True)
             if tick >= next_scan:
                 next_scan = tick + 1
                 if store is None:
@@ -279,7 +301,7 @@ def main():
                     except (OSError, sqlite3.Error, ValueError) as exc:
                         state.storage_error = True
                         print(f"WARNING: Reminder storage unavailable: {exc}", flush=True)
-            sound_key = state.alarm.id if state.screen == "alarm" and state.alarm else ("test" if state.screen == "test_alarm" else None)
+            sound_key = state.sound_key(time.monotonic())
             if audio is not None:
                 audio.poll(sound_key, state.alarm_tone, state.volume)
                 state.audio_failed = audio.failed if sound_key is not None else False
@@ -304,7 +326,8 @@ def main():
             current = (state.screen, state.result, controller.pressed,
                        clock.confirmed, now.strftime("%Y-%m-%d %H:%M"),
                        state.ip_address, ip_seconds, state.alarm, state.alarm_page,
-                       state.next_label, state.missed_today, state.audio_failed, state.storage_error, state.volume, volume_feedback)
+                       state.next_label, state.missed_today, state.audio_failed, state.storage_error, state.volume, volume_feedback, state.history_mode, state.history_index,
+                       state.history_pages, state.history_error)
             if current != previous:
                 surface = ui.draw(state, now, clock.confirmed, controller.pressed, ip_seconds, volume_feedback)
                 write_frame(fd, frame_bytes(surface, stride))
