@@ -10,6 +10,7 @@ import re
 import sqlite3
 import time
 from zoneinfo import ZoneInfo
+from medclock_tones import DEFAULT_TONE, DEFAULT_VOLUME, MIN_VOLUME, MAX_VOLUME, TONE_IDS, validate_volume
 
 ZONE = ZoneInfo("Europe/Zurich")
 LATE_WINDOW = 90
@@ -62,6 +63,10 @@ class Store:
                     hhmm TEXT NOT NULL, enabled INTEGER NOT NULL DEFAULT 1,
                     effective_from REAL NOT NULL, UNIQUE(name, hhmm)
                 );
+                CREATE TABLE IF NOT EXISTS audio_settings (
+                    id INTEGER PRIMARY KEY CHECK(id=1),
+                    tone TEXT NOT NULL, volume INTEGER NOT NULL CHECK(volume BETWEEN 10 AND 100)
+                );
                 CREATE TABLE IF NOT EXISTS occurrences (
                     id INTEGER PRIMARY KEY, day TEXT NOT NULL, hhmm TEXT NOT NULL,
                     scheduled_at INTEGER NOT NULL, names_json TEXT NOT NULL,
@@ -70,6 +75,7 @@ class Store:
                     UNIQUE(day, hhmm)
                 );
             """)
+            db.execute("INSERT OR IGNORE INTO audio_settings(id,tone,volume) VALUES(1,?,?)", (DEFAULT_TONE, DEFAULT_VOLUME))
 
     @contextmanager
     def connection(self):
@@ -83,6 +89,28 @@ class Store:
             raise
         finally:
             db.close()
+
+    def audio_settings(self):
+        with self.connection() as db:
+            row = db.execute("SELECT tone,volume FROM audio_settings WHERE id=1").fetchone()
+            return row["tone"], row["volume"]
+
+    def save_audio_settings(self, tone, volume):
+        if tone not in TONE_IDS:
+            raise ValueError("Unbekannter Alarmton.")
+        validate_volume(volume)
+        with self.connection() as db:
+            db.execute("UPDATE audio_settings SET tone=?,volume=? WHERE id=1", (tone, volume))
+
+    def adjust_volume(self, delta):
+        if not isinstance(delta, int):
+            raise ValueError("Ungültige Lautstärkeänderung.")
+        with self.connection() as db:
+            db.execute("BEGIN IMMEDIATE")
+            row = db.execute("SELECT tone,volume FROM audio_settings WHERE id=1").fetchone()
+            volume = max(MIN_VOLUME, min(MAX_VOLUME, row["volume"] + delta))
+            db.execute("UPDATE audio_settings SET volume=? WHERE id=1", (volume,))
+            return row["tone"], volume
 
     def reminders(self):
         with self.connection() as db:

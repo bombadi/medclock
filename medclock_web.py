@@ -9,8 +9,9 @@ import secrets
 import socket
 import subprocess
 
-from flask import Flask, abort, flash, redirect, render_template_string, request, session, url_for
+from flask import Flask, Response, abort, flash, redirect, render_template_string, request, send_file, session, url_for
 from medclock_store import Store
+from medclock_tones import TONE_OPTIONS, TONE_IDS, sound_path, MIN_VOLUME, MAX_VOLUME
 
 PAGE = """<!doctype html>
 <html lang="de"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
@@ -19,8 +20,8 @@ PAGE = """<!doctype html>
 *{box-sizing:border-box}body{margin:0}main{max-width:760px;margin:auto;padding:24px 16px 48px}
 header{display:flex;justify-content:space-between;align-items:center;gap:12px;margin-bottom:28px}
 h1{font-size:2rem;margin:0}h2{font-size:1.35rem;margin:0 0 20px}p{line-height:1.5}
-section{background:white;padding:22px;border-radius:14px;margin:0 0 18px;box-shadow:0 1px 5px #17344712}
-label{font-weight:650;display:block;margin-bottom:5px}input:not([type=checkbox]){font:inherit;padding:12px;border:1px solid #8294a2;border-radius:7px;width:100%;min-height:48px}
+audio{width:100%;margin:8px 0 16px}input[type=range]{width:100%;accent-color:#18664c;height:40px;margin:4px 0 12px}.volume-label{display:flex;justify-content:space-between}section{background:white;padding:22px;border-radius:14px;margin:0 0 18px;box-shadow:0 1px 5px #17344712}
+label{font-weight:650;display:block;margin-bottom:5px}input:not([type=checkbox]):not([type=range]),select{font:inherit;padding:12px;border:1px solid #8294a2;border-radius:7px;width:100%;min-height:48px}
 form{margin:0}.fields{display:grid;grid-template-columns:minmax(0,1fr) 140px;gap:12px}
 .check{display:flex;align-items:center;gap:10px;margin:16px 0}.check input{width:22px;height:22px}
 button,.button{font:inherit;font-weight:700;min-height:44px;border:0;border-radius:8px;padding:11px 16px;background:#18664c;color:white;text-decoration:none;cursor:pointer;display:inline-flex;align-items:center;justify-content:center}
@@ -57,13 +58,26 @@ button,.button{font:inherit;font-weight:700;min-height:44px;border:0;border-radi
 <div class="actions"><a class="button secondary" href="{{ url_for('index', edit=r.id) }}">Bearbeiten</a><a class="button danger" href="{{ url_for('index', remove=r.id) }}">Löschen</a></div></div>
 {% else %}<p class="muted">Noch keine Erinnerungen eingerichtet.</p>{% endfor %}
 </section>
+<section><h2>Alarmton und Lautstärke</h2>
+<form method="post" action="{{ url_for('save_audio') }}">
+<input type="hidden" name="csrf" value="{{ csrf }}">
+<label for="tone">Alarmton (für alle Erinnerungen)</label>
+<select id="tone" name="tone">
+{% for key, label in tones %}<option value="{{ key }}" data-url="{{ url_for('sound', tone=key) }}" {% if key == current_tone %}selected{% endif %}>{{ label }}</option>{% endfor %}
+</select>
+<label for="tonePreview" class="muted" style="margin-top:12px">Probehören am Laptop</label>
+<audio id="tonePreview" controls preload="none" src="{{ url_for('sound', tone=current_tone) }}"></audio>
+<div class="volume-label"><label for="volume">Lautstärke am Gerät</label><strong id="volumeValue">{{ volume }} %</strong></div>
+<input type="range" min="{{ min_volume }}" max="{{ max_volume }}" step="1" id="volume" name="volume" value="{{ volume }}">
+<button>Ton und Lautstärke speichern</button>
+</form></section>
 <section><h2>Letzte Erinnerungen</h2>
 {% set states={'confirmed':'Bestätigt','pending':'Offen','snoozed':'Verschoben','missed':'Verpasst'} %}
 {% for r in history %}<div class="item">
 <div class="time">{{ r.hhmm }}</div><div class="details"><strong>{{ r.names|join(', ') }}</strong>
 <div class="muted">{{ r.day }} · {{ states.get(r.status,r.status) }}</div></div></div>
 {% else %}<p class="muted">Noch keine Einträge.</p>{% endfor %}
-</section></main></body></html>"""
+</section></main><script src="{{ url_for(\'tone_script\') }}"></script></body></html>"""
 
 
 def current_time_confirmed():
@@ -115,7 +129,7 @@ def create_app(store, address, network):
         response.headers["Cache-Control"] = "no-store"
         response.headers["X-Content-Type-Options"] = "nosniff"
         response.headers["X-Frame-Options"] = "DENY"
-        response.headers["Content-Security-Policy"] = "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'"
+        response.headers["Content-Security-Policy"] = "default-src 'none'; style-src 'unsafe-inline'; script-src 'self'; media-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'"
         return response
 
     @app.get("/")
@@ -125,10 +139,51 @@ def create_app(store, address, network):
         rows = store.reminders()
         edit_id = request.args.get("edit", type=int)
         remove_id = request.args.get("remove", type=int)
+        tone, volume = store.audio_settings()
         return render_template_string(PAGE, csrf=session["csrf"], reminders=rows,
+                                      tones=TONE_OPTIONS, current_tone=tone, volume=volume,
+                                      min_volume=MIN_VOLUME, max_volume=MAX_VOLUME,
                                       editing=next((r for r in rows if r["id"] == edit_id), None),
                                       removing=next((r for r in rows if r["id"] == remove_id), None),
                                       time_ok=current_time_confirmed(), history=store.history())
+
+    @app.get("/sounds/<tone>.wav")
+    def sound(tone):
+        if tone not in TONE_IDS:
+            abort(404)
+        return send_file(sound_path(tone), mimetype="audio/wav", conditional=True)
+
+    @app.get("/tone-controls.js")
+    def tone_script():
+        return Response("""
+const choice = document.getElementById('tone');
+const player = document.getElementById('tonePreview');
+const volume = document.getElementById('volume');
+const value = document.getElementById('volumeValue');
+if (choice && player && volume && value) {
+  const updateVolume = () => {
+    value.textContent = volume.value + ' %';
+    player.volume = Number(volume.value) / 100;
+  };
+  choice.addEventListener('change', () => {
+    player.pause();
+    player.src = choice.selectedOptions[0].dataset.url;
+    player.load();
+    updateVolume();
+  });
+  volume.addEventListener('input', updateVolume);
+  updateVolume();
+}
+""", mimetype="application/javascript")
+
+    @app.post("/audio")
+    def save_audio():
+        try:
+            store.save_audio_settings(request.form.get("tone", ""), int(request.form.get("volume", "")))
+            flash("Alarmton und Lautstärke gespeichert.")
+        except ValueError as exc:
+            flash(str(exc))
+        return redirect(url_for("index"))
 
     @app.post("/save")
     def save():

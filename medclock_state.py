@@ -2,6 +2,7 @@
 
 from dataclasses import dataclass
 from math import ceil
+from medclock_tones import DEFAULT_TONE, DEFAULT_VOLUME
 
 
 @dataclass(frozen=True)
@@ -49,6 +50,9 @@ class AppState:
     missed_today: int = 0
     storage_error: bool = False
     audio_failed: bool = False
+    alarm_tone: str = DEFAULT_TONE
+    volume: int = DEFAULT_VOLUME
+    volume_until: float = 0.0
 
     def buttons(self):
         if self.screen == "alarm":
@@ -60,10 +64,10 @@ class AppState:
         return BUTTONS[self.screen]
 
     def page_count(self):
-        return max(1, (len(self.alarm.names) + 1) // 2) if self.alarm else 1
+        return max(1, (len(self.alarm.names) + 3) // 4) if self.alarm else 1
 
     def visible_names(self):
-        return self.alarm.names[self.alarm_page * 2:self.alarm_page * 2 + 2] if self.alarm else ()
+        return self.alarm.names[self.alarm_page * 4:self.alarm_page * 4 + 4] if self.alarm else ()
 
     def set_alarm(self, alarm):
         old_id = self.alarm.id if self.alarm else None

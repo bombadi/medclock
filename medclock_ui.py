@@ -42,7 +42,7 @@ class MedClockUI:
             pygame.draw.rect(surface, (116, 145, 171), rect, 2, border_radius=9)
         self.text(surface, button.label, rect.center, 36, color)
 
-    def draw(self, state, now, time_confirmed, pressed=None, ip_seconds=0):
+    def draw(self, state, now, time_confirmed, pressed=None, ip_seconds=0, volume_feedback=False):
         surface = pygame.Surface((WIDTH, HEIGHT), 0, 16, MASKS)
         surface.fill(BG)
 
@@ -63,6 +63,9 @@ class MedClockUI:
                 self.text(surface, f"Heute verpasst: {state.missed_today}", (160, 138), 27, WARNING)
                 self.text(surface, f"Nächste: {state.next_label}" if state.next_label else "Keine weitere eingerichtet",
                           (160, 159), 23, SECONDARY)
+            elif volume_feedback:
+                self.text(surface, "Lautstärke", (160, 138), 23)
+                self.text(surface, f"{state.volume} %", (160, 160), 31, ACCENT)
             elif state.next_label:
                 self.text(surface, "Nächste Erinnerung", (160, 138), 23)
                 self.text(surface, state.next_label, (160, 160), 31, ACCENT)
@@ -71,7 +74,7 @@ class MedClockUI:
                 self.text(surface, "eingerichtet", (160, 159), 23, SECONDARY)
 
         elif state.screen == "menu":
-            self.text(surface, "Menü", (160, 23), 40)
+            self.text(surface, f"Lautstärke {state.volume} %" if volume_feedback else "Menü", (160, 23), 31 if volume_feedback else 40)
 
         elif state.screen == "alarm":
             header = f"Erinnerung {state.alarm.hhmm}"
@@ -79,17 +82,26 @@ class MedClockUI:
                 header = "Speicherfehler – erneut versuchen"
             elif state.audio_failed:
                 header = f"{state.alarm.hhmm} – Tonfehler"
-            self.text(surface, header, (160, 18), 27, WARNING)
+            elif volume_feedback:
+                header = f"{state.alarm.hhmm} – Ton {state.volume}%"
+            elif state.page_count() > 1:
+                header += f"  ({state.alarm_page + 1}/{state.page_count()})"
+            self.text(surface, header, (160, 15), 27, WARNING)
             names = state.visible_names()
-            for i, name in enumerate(names):
-                self.text(surface, name, (160, 52 + i * 32), 31)
-            if state.page_count() > 1:
-                self.text(surface, f"{state.alarm_page + 1}/{state.page_count()}", (160, 103), 20, SECONDARY)
+            layouts = {
+                1: ((64,), 36),
+                2: ((49, 83), 31),
+                3: ((37, 65, 93), 27),
+                4: ((33, 53, 73, 93), 23),
+            }
+            positions, font_size = layouts.get(len(names), ((64,), 31))
+            for name, y in zip(names, positions):
+                self.text(surface, name, (160, y), font_size)
 
         elif state.screen == "test_alarm":
             self.text(surface, "TESTALARM", (160, 22), 27, WARNING)
             self.text(surface, "Medikamente", (160, 55), 40)
-            self.text(surface, "Tonfehler – USB prüfen" if state.audio_failed else "Nur ein Test", (160, 86), 23, WARNING)
+            self.text(surface, "Tonfehler – USB prüfen" if state.audio_failed else (f"Lautstärke {state.volume} %" if volume_feedback else "Nur ein Test"), (160, 86), 23, WARNING)
 
         elif state.screen == "result":
             self.text(surface, state.result, (160, 43), 36, ACCENT)

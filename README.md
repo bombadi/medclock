@@ -2,7 +2,7 @@
 
 Ein eigenständiger Medikamentenwecker mit Raspberry Pi Zero W, 2,8″ Adafruit PiTFT-Touchscreen und WLAN-basierter Zeitsynchronisation (NTP).
 
-**Projektstatus:** Hardwaretests für Display, Touch, IP-Taster und USB-Audio bestätigt. V0.2 mit täglicher Medikamentenplanung, gruppierten Erinnerungen, Signalton und lokalem Webinterface implementiert; End-to-End-Test auf dem Zielgerät ausstehend.
+**Projektstatus:** V0.2 (Webinterface, gemeinsame Erinnerungen und USB-Signalton) auf dem Pi bestätigt. V0.3 mit zehn Alarmtönen, globaler Lautstärke, Hardwaretastern und bis zu vier sichtbaren Medikamentennamen implementiert; Zielgerätetest ausstehend.
 
 ## Ziel
 
@@ -313,6 +313,59 @@ alsamixer -c 0
 
 Für den späteren Alarm sollte die Applikation das USB-Audiogerät über seine Karte-ID ansprechen (nicht ausschliesslich über eine wechselnde Kartennummer). Der integrierte Alarmton mit Start, Stopp, Wiederholung und Lautstärke ist noch zu implementieren und zu testen.
 
+## V0.3: Zehn Alarmtöne und Lautstärke
+
+Die zehn **original synthetisierten WAV-Alarmtöne** liegen im Verzeichnis [`sounds/`](sounds/) im Git-Repository. Es sind kurze, nicht-musikalische Klangsignale von ca. 1–2 Sekunden mit sanftem Ein- und Ausklingen.
+
+| Alarmton | Beschreibung |
+| --- | --- |
+| Sanfter Gong | Ruhiger, tiefer Gong |
+| Kristallglocke | Zwei helle Glockenimpulse |
+| Warme Doppelimpulse | Zwei weiche gleichartige Signale |
+| Holzglocke | Warme, kurze Holzklänge |
+| Klangschale | Tiefer, ausklingender Klang |
+| Sanfter Morgenruf | Leicht ansteigendes Signal |
+| Glastropfen | Kurze abfallende Glasimpulse |
+| Ruhige Glocken | Zwei weiche Glockenklänge |
+| Luftklang | Sanfter, schwebender Klang |
+| Sanfter Dreifachruf | Drei kurze Impulse |
+
+Das lokale Webinterface bietet unter **Alarmton und Lautstärke** einen Auswahlbereich mit Browser-Probehören. Der gespeicherte Ton gilt für alle Medikamentenerinnerungen und den Testalarm. Der Standard ist „Sanfter Gong“ mit 35 % Software-Lautstärke. Die Lautstärke wird in SQLite gespeichert; der Regelbereich beträgt 10–100 %, um ein versehentliches vollständiges Stummschalten zu verhindern. Die WAV-Dateien werden bei der Wiedergabe entsprechend skaliert. Die tatsächliche Lautstärke hängt auch vom USB-Lautsprecher ab; die Browser-Vorschau verwendet den Laptop-Lautsprecher.
+
+Die physischen Taster in der beim Anwender verwendeten Einbaulage:
+
+| Taster (von links) | Funktion | BCM GPIO (Startbelegung) |
+| --- | --- | --- |
+| 1 | Lauter (+10 Prozentpunkte) | 27 |
+| 2 | Leiser (−10 Prozentpunkte) | 23 |
+| 3 | IP-Adresse für 10 Sekunden anzeigen | 22 (bestätigt) |
+| 4 | Noch unbelegt | — |
+
+GPIO 22 für Taster 3 wurde am Gerät bestätigt. Positionen von Taster 1 und 2 sind noch auf dem Pi zu prüfen. Bei abweichender Belegung können die Pins mit `--volume-up-button <GPIO>` und `--volume-down-button <GPIO>` geändert werden. `--no-volume-buttons` deaktiviert beide. Die Lautstärke wird für drei Sekunden auf der Uhr bzw. beim laufenden Alarm angezeigt und beim Hardware-Tastendruck direkt gespeichert. Ein aktiver Alarm wird durch die Taster nicht beendet.
+
+Die Alarmanzeige zeigt bei Bedarf bis zu vier Medikamentennamen pro Bildschirm. Bei längeren Gruppen führt „Weiter“ zur nächsten Seite; erst auf der letzten Seite steht „Eingenommen“ zur Bestätigung der gemeinsamen Gruppe.
+
+### Update und Test
+
+Beide laufenden Prozesse (GUI und Webserver) beenden, dann:
+
+```bash
+cd ~/medclock
+git pull
+/usr/bin/python3 -m unittest -v test_medclock
+```
+
+GUI und Webserver erneut in zwei SSH-Terminals ohne sudo starten:
+
+```bash
+/usr/bin/python3 medclock.py
+/usr/bin/python3 medclock_web.py
+```
+
+Die zweite Zeile in einem separaten SSH-Terminal ausführen. Beim Datenbankstart werden die neuen globalen Audio-Einstellungen automatisch ergänzt; die bestehenden Medikamenteneinträge und der Verlauf bleiben erhalten.
+
+Die WAV-Dateien sind reproduzierbar mit `python3 generate_sounds.py`. Syntax, Datenbank-Persistenz, zehn unterschiedliche WAV-Dateien, Lautstärkeskalierung und Gruppennavigation sind geprüft. Klangwahrnehmung, Hardwaretaster, Darstellung und Web-Audiovorschau sind auf dem Zielgerät zu bestätigen.
+
 ## V0.2: Medikamentenplanung, Webinterface und Signalton
 
 ### Einrichtung
@@ -361,9 +414,9 @@ Im Webbrowser am Laptop die vom Webserver ausgegebene Adresse öffnen, z.B. `htt
 
 ### Gemeinsame Erinnerung und Ton
 
-Medikamente mit identischer täglicher Uhrzeit werden in einer einzigen persistenten Alarmgruppe zusammengefasst. Die Gruppe zeigt die Namen (zwei pro Seite bei längeren Listen) und wird einmal bestätigt. **Später (5 Min.)** setzt die Erinnerung um fünf Minuten aus. Dabei wird die Gruppe nicht als bestätigt gespeichert.
+Medikamente mit identischer täglicher Uhrzeit werden in einer einzigen persistenten Alarmgruppe zusammengefasst. Die Gruppe zeigt die Namen (bis zu vier pro Seite seit V0.3) und wird einmal bestätigt. **Später (5 Min.)** setzt die Erinnerung um fünf Minuten aus. Dabei wird die Gruppe nicht als bestätigt gespeichert.
 
-Der USB-Lautsprecher spielt einen selbst erzeugten elektronischen Doppelton über `aplay -D plughw:CARD=Device,DEV=0`. Die Wiedergabe wiederholt sich etwa alle sechs Sekunden und stoppt bei Bestätigung oder Verschieben. Der Menüpunkt Testalarm spielt ebenfalls den Ton, speichert aber nichts. Ein Audiofehler wird auf der Alarmansicht angezeigt.
+Der USB-Lautsprecher spielt den global gewählten originalen Alarmton über `aplay -D plughw:CARD=Device,DEV=0`. Die Wiedergabe wiederholt sich etwa alle sechs Sekunden und stoppt bei Bestätigung oder Verschieben. Der Menüpunkt Testalarm spielt ebenfalls den Ton, speichert aber nichts. Ein Audiofehler wird auf der Alarmansicht angezeigt.
 
 Beispieltest: ein fiktives Medikament „Test A“ und „Test B“ auf dieselbe Uhrzeit in der nächsten Minute setzen, auf Alarmgruppe warten, Verschieben oder Eingenommen testen. Danach die Testeinträge löschen.
 
@@ -426,7 +479,9 @@ Erfasste Bestätigungen sind Benutzerangaben und kein Nachweis der tatsächliche
 - [x] Temporäre IP-Ansicht per Hardwaretaste implementiert
 - [x] Physische IP-Taste auf dem Pi verifiziert
 - [x] V0.2: tägliche Alarmplanung, Signalton, gemeinsames Bestätigen, Webinterface und persistente SQLite-Ereignisse implementiert
-- [ ] V0.2: End-to-End-Test auf dem Pi
+- [x] V0.2: End-to-End-Test auf dem Pi durch Anwender bestätigt
+- [x] V0.3: zehn WAV-Töne, Webauswahl, Lautstärketasten und Vier-Namen-Ansicht implementiert
+- [ ] V0.3: End-to-End-Test auf dem Pi
 - [ ] Neustart, Stromausfall, verpasste Alarme und Zeitumstellungen testen
 - [ ] WLAN-Wiederverbindung und Verhalten bei Internet-Ausfall verifizieren
 - [ ] Optional Read-only-Root-Dateisystem mit separatem beschreibbarem Datenbereich evaluieren

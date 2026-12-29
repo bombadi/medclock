@@ -1,28 +1,41 @@
-"""Non-blocking USB audio alarm (original simple electronic beep)."""
+"""Non-blocking USB playback of bundled, individually selectable chimes."""
 
-import math
+from array import array
 from pathlib import Path
-import struct
 import subprocess
+import sys
 import time
 import wave
 
+from medclock_tones import DEFAULT_TONE, DEFAULT_VOLUME, sound_path, validate_volume
+
+
+def render_scaled(source, target, volume):
+    """Scale PCM16 samples in software; never mute a reminder completely."""
+    validate_volume(volume)
+    with wave.open(str(source), "rb") as r:
+        params = r.getparams()
+        if params.sampwidth != 2 or params.comptype != "NONE":
+            raise ValueError("Alarmton muss unkomprimiertes PCM16 sein.")
+        samples = array("h")
+        samples.frombytes(r.readframes(params.nframes))
+    if sys.byteorder != "little":
+        samples.byteswap()
+    gain = volume / 100.0
+    for i, sample in enumerate(samples):
+        samples[i] = round(sample * gain)
+    if sys.byteorder != "little":
+        samples.byteswap()
+    temporary = Path(target).with_suffix(".tmp.wav")
+    with wave.open(str(temporary), "wb") as out:
+        out.setparams(params)
+        out.writeframes(samples.tobytes())
+    temporary.replace(target)
+
 
 def make_tone(path):
-    """Two short 660-Hz pulses, with gentle attack/release; no music asset."""
-    rate = 48000
-    samples = bytearray()
-    for i in range(int(rate * 1.15)):
-        t = i / rate
-        pulse = t if t < 0.4 else t - 0.7 if 0.7 <= t < 1.1 else -1
-        envelope = min(1.0, pulse / 0.025, (0.4 - pulse) / 0.025) if pulse >= 0 else 0
-        v = int(32767 * 0.22 * max(0, envelope) * math.sin(2 * math.pi * 660 * t))
-        samples.extend(struct.pack("<hh", v, v))
-    with wave.open(str(path), "wb") as out:
-        out.setnchannels(2)
-        out.setsampwidth(2)
-        out.setframerate(rate)
-        out.writeframes(samples)
+    """Create a volume-scaled copy of the default bundled tone."""
+    render_scaled(sound_path(DEFAULT_TONE), path, DEFAULT_VOLUME)
 
 
 class AlarmAudio:
@@ -31,14 +44,17 @@ class AlarmAudio:
         self.device = device
         self.process = None
         self.key = None
+        self.settings = None
+        self.rendered_settings = None
         self.failed = False
         self.next_time = 0
-        make_tone(self.path)
 
-    def poll(self, key):
-        if key != self.key:
+    def poll(self, key, tone=DEFAULT_TONE, volume=DEFAULT_VOLUME):
+        requested = (tone, volume)
+        if key != self.key or requested != self.settings:
             self.stop()
             self.key = key
+            self.settings = requested
             self.failed = False
             self.next_time = 0
         if key is None:
@@ -51,11 +67,14 @@ class AlarmAudio:
         if self.process is None and time.monotonic() >= self.next_time:
             self.next_time = time.monotonic() + 6
             try:
+                if self.rendered_settings != requested or not self.path.exists():
+                    render_scaled(sound_path(tone), self.path, volume)
+                    self.rendered_settings = requested
                 self.process = subprocess.Popen(
                     ["aplay", "-q", "-D", self.device, str(self.path)],
                     stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                 )
-            except OSError as exc:
+            except (OSError, ValueError, wave.Error) as exc:
                 self.failed = True
                 print(f"WARNING: Cannot start alarm audio: {exc}", flush=True)
 
