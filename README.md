@@ -1,15 +1,15 @@
 # MedClock
 
-Ein eigenständiger Medikamentenwecker mit Raspberry Pi Zero W, 2,8″ Adafruit PiTFT-Touchscreen und batteriegepuffertem RTC-Modul.
+Ein eigenständiger Medikamentenwecker mit Raspberry Pi Zero W, 2,8″ Adafruit PiTFT-Touchscreen und WLAN-basierter Zeitsynchronisation (NTP).
 
-**Projektstatus:** Konzeption und Hardware-Inbetriebnahme. Die eigentliche Wecker-Applikation ist noch nicht implementiert.
+**Projektstatus:** Hardware-Inbetriebnahme. Der kapazitive PiTFT-Treiber und das Touch-Eingabegerät wurden erkannt. Der Grafiktest ist bereit, aber noch auf dem Zielgerät zu bestätigen. Die eigentliche Wecker-Applikation ist noch nicht implementiert.
 
 ## Ziel
 
 MedClock soll sich wie ein dediziertes Embedded-Gerät verhalten: Strom anschliessen, Uhr anzeigen, Erinnerungen auslösen und die Einnahme per Touch bestätigen.
 
 - Betrieb ohne Desktop-Umgebung, Window Manager oder Browser
-- Offline-Betrieb ohne WLAN oder Internet nach der Einrichtung
+- Automatische WLAN-Verbindung und Internet-Zeitsynchronisation nach dem Start; kein RTC-Modul
 - Lokale Konfiguration der Erinnerungszeiten am Touchscreen
 - Automatischer Start und Neustart der Applikation
 - Beibehalten der Einstellungen und des Einnahmeprotokolls nach einem Neustart
@@ -20,7 +20,7 @@ MedClock soll sich wie ein dediziertes Embedded-Gerät verhalten: Strom anschlie
 | --- | --- |
 | Raspberry Pi Zero W | Erste Generation, ARMv6, 512 MB RAM |
 | Adafruit PiTFT 2,8″ | Touchscreen, 320 × 240 Pixel im Querformat |
-| RTC-Modul | I²C-Echtzeituhr mit Pufferbatterie; genauer Typ noch zu bestimmen |
+| WLAN / NTP | Zeit aus dem Internet; das RTC-Modul entfällt aus Platzgründen |
 | Buzzer oder Lautsprecher | Akustische Erinnerung; passende Ansteuerung noch festzulegen |
 | microSD-Karte | Raspberry Pi OS und Applikation |
 | 5-V-USB-Netzteil | Dauerhafte Stromversorgung |
@@ -36,7 +36,7 @@ Diese Anleitung geht von einem Adafruit **PiTFT für den Raspberry Pi mit GPIO-S
 | PiTFT 2,8″ resistiv | 1601 | `28r` |
 | PiTFT 2,8″ kapazitiv | 1983 | `28c` |
 
-Bitte die tatsächliche Ausführung anhand der Beschriftung oder Produktnummer bestätigen. Resistive Touchscreens reagieren auf Druck, kapazitive auf Fingerberührungen.
+Auf der Zielhardware wurde das kapazitive Touch-Eingabegerät EP0110M09 erkannt, entsprechend der kapazitiven PiTFT-Variante (`28c`).
 
 ## Architektur
 
@@ -49,7 +49,7 @@ flowchart TD
     C --> E
     D --> E
     E --> F["PiTFT – SPI"]
-    E --> G["RTC – I²C"]
+    E --> G["WLAN – NTP-Zeitsynchronisation"]
     E --> H["Buzzer – GPIO"]
 ```
 
@@ -61,7 +61,7 @@ flowchart TD
 - Linux-Displaytreiber und ggf. direkte Framebuffer-Ausgabe
 - Linux Input / evdev für Touch-Ereignisse
 - GPIO Zero oder passende GPIO-Bibliothek für den Alarm
-- Systemzeit über batteriegepufferte RTC
+- Systemzeit über NTP (systemd-timesyncd); WLAN über NetworkManager
 - Lokale Datenspeicherung (SQLite als Vorschlag)
 - systemd für Autostart und automatischen Neustart
 
@@ -98,7 +98,7 @@ cat /etc/os-release
 uname -m
 ```
 
-Die konkrete OS-Version und die Displaytreiber-Kompatibilität sind noch auf der Zielhardware zu prüfen.
+Die konkrete OS-Version ist noch zu dokumentieren. Der Displaytreiber `fb_ili9340` wurde erkannt.
 
 ### 3. Abhängigkeiten installieren
 
@@ -154,6 +154,17 @@ Falls der Installer einen Neustart anbietet, akzeptieren. Andernfalls:
 sudo reboot
 ```
 
+### Trixie-Paketproblem: tslib
+
+Falls der Installer `E: Unable to locate package tslib` meldet, versuche die verfügbaren Bibliotheken zu installieren:
+
+```bash
+sudo apt update
+sudo apt install -y libts-dev libts-bin
+```
+
+Der Installer kann danach erneut gestartet werden. Die Meldung ist nicht zwingend fatal, wenn der Fallback auf `libts-dev` erfolgreich ist.
+
 ### 7. Display prüfen
 
 Nach einem erfolgreichen Neustart sollte die Linux-Konsole auf dem TFT erscheinen.
@@ -167,6 +178,13 @@ ls -l /dev/dri/ 2>/dev/null
 ```
 
 Nicht voraussetzen, dass das Display immer `/dev/fb1` verwendet. Die Zuordnung hängt von Treiber und OS-Version ab.
+
+**Auf der Zielhardware ermittelt:**
+
+- Framebuffer: `/dev/fb1`, Treiber `fb_ili9340`
+- Auflösung: 320 × 240 Pixel
+- Farbtiefe: 16 Bit, RGB565 (`rgba 5/11,6/5,5/0,0/0`)
+- Touch-Eingabegerät: `/dev/input/event0`, `1-0038 EP0110M09` (Gerätenummer kann sich ändern)
 
 ### 8. Touchscreen prüfen
 
@@ -183,19 +201,39 @@ Das passende Touchscreen-Gerät auswählen und mehrere Ecken des Displays berüh
 sudo apt install -y python3-pygame python3-evdev
 ```
 
-Der nächste Entwicklungsschritt ist ein einfacher 320 × 240 Pixel Grafiktest mit Python und Pygame, zunächst ohne Weckerlogik. Abhängig von den Treibern wird die Anzeige entweder direkt über SDL oder über eine Framebuffer-Anbindung realisiert. Touch-Koordinaten werden im selben Test überprüft.
+Der erste Grafiktest befindet sich in [`display_test.py`](display_test.py). Er rendert eine Pygame-Software-Surface in RGB565 direkt auf den Framebuffer. Er setzt weder X11 noch Wayland noch einen SDL-Videotreiber voraus. Er zeigt eine laufende Uhr, drei RGB-Farbbalken und vier Orientierungsmarkierungen. Touch-Koordinaten werden separat mit `evtest` überprüft.
 
-## Phase 2: RTC (geplant)
+```bash
+# Wenn noch nicht vorhanden:
+sudo apt install -y git python3-pygame fbset
 
-Den konkreten RTC-Chip und seine Belegung zuerst identifizieren. Bei einem I²C-Modul müssen Versorgungsspannung, Logikpegel, Pull-ups und mögliche Konflikte mit dem PiTFT geprüft werden.
+git clone https://github.com/bombadi/medclock.git
+cd medclock
+sudo /usr/bin/python3 display_test.py
+```
 
-Für die unterstützten RTC-Chips kann Linux über ein passendes Device-Tree-Overlay die Systemzeit beim Start übernehmen. Typische Varianten sind DS3231, DS1307 oder PCF8523.
+Bei einem bestehenden Checkout statt `git clone` einfach `git pull` ausführen. Der Test endet standardmässig nach 30 Sekunden (oder per Ctrl+C). Mit `--seconds 0` läuft er bis zum Abbruch.
 
-Ziel:
+Das Programm ist erst ein visueller Hardwaretest, keine Alarm-Applikation. Die Ausführung auf der Zielhardware steht noch aus.
 
-- Uhrzeit ohne Netzverbindung verfügbar
-- Pufferbatterie erhält die RTC-Zeit bei ausgeschaltetem Pi
-- Einstellung von Uhrzeit und Datum am Touchscreen möglich
+## Phase 2: WLAN und NTP (geplant)
+
+Das RTC-Modul entfällt aus Platzgründen. Der Raspberry Pi bleibt im WLAN und nutzt die Internet-Zeit.
+
+```bash
+sudo timedatectl set-timezone Europe/Zurich
+sudo timedatectl set-ntp true
+timedatectl status
+```
+
+Zielzustand: `System clock synchronized: yes` und `NTP service: active`.
+
+- Automatische Verbindung mit dem gespeicherten WLAN
+- WPS-Push-Button-Pairing im Touch-Menü (Swisscom Internet-Box: Plus-Taste); Kompatibilität auf dem Pi prüfen
+- Alternative: manuelle WLAN-Konfiguration
+- Der Pi Zero W benötigt ein 2,4-GHz-Netz
+- Alarmsteuerung erst bei gültiger Uhrzeit freigeben
+- Nach vorübergehendem WLAN-Verlust läuft die Systemuhr weiter; nach Neustart ohne gültige Uhrzeit muss eine deutliche Warnung angezeigt werden.
 - Zeitzone und Sommer-/Winterzeit berücksichtigen
 
 ## Phase 3: Minimal Viable Product (MVP)
@@ -221,38 +259,41 @@ Designziel: klare, kontrastreiche Oberfläche mit grossen Touch-Zielen, gut lesb
 - [ ] Anzeige verpasster Erinnerungen
 - [ ] Helligkeit und optionaler Nachtmodus
 - [ ] Autostart und automatischer Neustart über systemd
-- [ ] Offline-Betrieb nach Abschluss der Einrichtung
+- [ ] WLAN-Konfiguration, optionales WPS-Pairing und NTP-Synchronisationsstatus
 
 Erfasste Bestätigungen sind Benutzerangaben und kein Nachweis der tatsächlichen Medikamenteneinnahme.
 
 ## Entwicklung und Validierung
 
 - [ ] Raspberry Pi OS Lite und SSH einrichten
-- [ ] Displaymodell und RTC-Typ bestimmen
-- [ ] PiTFT-Treiber installieren und Konsolenausgabe testen
-- [ ] Touchscreen testen und kalibrieren
-- [ ] Pygame-Grafiktest erfolgreich ausführen
-- [ ] RTC integrieren und Offline-Uhrzeit nach vollständigem Stromverlust prüfen
+- [x] Kapazitive PiTFT-Variante und Framebuffer identifizieren
+- [x] PiTFT-Treiber installiert und Framebuffer erkannt
+- [x] Touch-Eingabegerät erkannt
+- [ ] Touch-Koordinaten testen und ggf. kalibrieren
+- [x] Pygame-Grafiktest erstellt
+- [ ] Pygame-Grafiktest auf Zielhardware erfolgreich ausführen
+- [ ] NTP integrieren und Verhalten nach Neustart und Netzverlust prüfen
 - [ ] Akustischen Alarm testen
 - [ ] MVP implementieren
 - [ ] Neustart, Stromausfall, verpasste Alarme und Zeitumstellungen testen
-- [ ] Offline Betrieb verifizieren und WLAN bei Bedarf deaktivieren
+- [ ] WLAN-Wiederverbindung und Verhalten bei Internet-Ausfall verifizieren
 - [ ] Optional Read-only-Root-Dateisystem mit separatem beschreibbarem Datenbereich evaluieren
 - [ ] Gehäuse entwerfen und drucken
 
-WLAN bleibt während der Entwicklung aktiv. Es kann erst nach erfolgreichen Tests abgeschaltet werden. Updates und Wartung können später über einen bewusst wieder aktivierten Wartungszugang erfolgen. Ein Webinterface ist nicht Teil des Offline-MVP.
+WLAN bleibt sowohl während der Entwicklung als auch im Betrieb aktiv. Ein Webinterface ist nicht Teil des MVP; die Konfiguration soll am Touchscreen erfolgen.
 
 ## Zuverlässigkeit
 
 MedClock ist ein DIY-Erinnerungsgerät in Entwicklung und kein validiertes Medizinprodukt. Bis zur zuverlässigen Erprobung muss eine unabhängige Erinnerung bestehen bleiben.
 
-Die RTC-Batterie versorgt lediglich die Echtzeituhr, nicht den Raspberry Pi oder den Alarm. Bei einem Stromausfall kann der Wecker ohne eigene Notstromversorgung keine Erinnerung auslösen. Beim Neustart müssen verpasste Erinnerungen sichtbar gemacht werden. Uhrzeit, RTC-Fehler, ungültige Konfigurationen und Speicherfehler dürfen nicht unbemerkt zu stillen Ausfällen führen.
+Bei einem Stromausfall kann der Wecker ohne eigene Notstromversorgung keine Erinnerung auslösen. Da keine RTC vorhanden ist, muss die Zeit nach Neustart erneut zuverlässig synchronisiert werden. Bei fehlender Zeitbasis muss die Oberfläche deutlich warnen, statt einen fehlerhaften Alarmzustand als normal darzustellen. Beim Neustart müssen verpasste Erinnerungen sichtbar gemacht werden. Zeit-, Netzwerk-, Konfigurations- und Speicherfehler dürfen nicht unbemerkt zu stillen Ausfällen führen.
 
 ## Referenzen
 
 - [Adafruit PiTFT 2,8″ – resistiver Touchscreen](https://learn.adafruit.com/adafruit-pitft-28-inch-resistive-touchscreen-display-raspberry-pi)
 - [Adafruit PiTFT 2,8″ – kapazitiver Touchscreen](https://learn.adafruit.com/adafruit-2-8-pitft-capacitive-touch)
 - [Adafruit Raspberry Pi Installer Scripts](https://github.com/adafruit/Raspberry-Pi-Installer-Scripts)
-- [Adafruit – Adding a Real Time Clock to Raspberry Pi](https://learn.adafruit.com/adding-a-real-time-clock-to-raspberry-pi)
+- [Swisscom – Internet und WLAN einrichten (WPS)](https://www.swisscom.ch/de/privatkunden/hilfe/internet/internet-wlan-einrichten.html)
+- [systemd-timesyncd](https://www.freedesktop.org/software/systemd/man/latest/systemd-timesyncd.service.html)
 - [Pygame-Dokumentation](https://www.pygame.org/docs/)
 
