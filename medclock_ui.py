@@ -1,0 +1,83 @@
+"""Senior-friendly 320x240 MedClock visual prototype, using RGB565."""
+
+from display_test import HEIGHT, WIDTH, MASKS, pygame
+
+BG = (13, 22, 33)
+TEXT = (245, 249, 252)
+SECONDARY = (203, 217, 231)
+ACCENT = (189, 246, 211)
+ACCENT_TEXT = (15, 49, 31)
+SECONDARY_BUTTON = (43, 62, 80)
+WARNING = (255, 210, 105)
+DAYS = ("MO", "DI", "MI", "DO", "FR", "SA", "SO")
+
+
+class MedClockUI:
+    def __init__(self):
+        self.fonts = {}
+        for size in (20, 23, 27, 31, 36, 40, 94):
+            self.fonts[size] = pygame.font.Font(None, size)
+
+    def text(self, surface, value, center, size, color=TEXT):
+        font = self.fonts[size]
+        rendered = font.render(value, True, color)
+        # Keep long strings inside the display, including translated labels.
+        if rendered.get_width() > WIDTH - 20:
+            ratio = (WIDTH - 20) / rendered.get_width()
+            rendered = pygame.transform.smoothscale(
+                rendered, (WIDTH - 20, max(1, round(rendered.get_height() * ratio)))
+            )
+        surface.blit(rendered, rendered.get_rect(center=center))
+
+    def button(self, surface, button, pressed):
+        rect = pygame.Rect(button.rect)
+        if button.primary:
+            fill = (124, 203, 157) if pressed else ACCENT
+            color = ACCENT_TEXT
+        else:
+            fill = (75, 99, 123) if pressed else SECONDARY_BUTTON
+            color = TEXT
+        pygame.draw.rect(surface, fill, rect, border_radius=9)
+        if not button.primary:
+            pygame.draw.rect(surface, (116, 145, 171), rect, 2, border_radius=9)
+        self.text(surface, button.label, rect.center, 36, color)
+
+    def draw(self, state, now, time_confirmed, pressed=None):
+        surface = pygame.Surface((WIDTH, HEIGHT), 0, 16, MASKS)
+        surface.fill(BG)
+
+        if state.screen == "home":
+            date = f"{DAYS[now.weekday()]}, {now:%d.%m.%Y}" if time_confirmed else "Zeit nicht bestätigt"
+            self.text(surface, date, (160, 20), 23, SECONDARY if time_confirmed else WARNING)
+            self.text(surface, now.strftime("%H:%M") if time_confirmed else "--:--",
+                      (160, 76), 94)
+            pygame.draw.line(surface, SECONDARY_BUTTON, (16, 116), (304, 116))
+            self.text(surface, "Keine Erinnerung", (160, 138), 27)
+            self.text(surface, "eingerichtet", (160, 159), 23, SECONDARY)
+
+        elif state.screen == "menu":
+            self.text(surface, "Menü", (160, 23), 40)
+
+        elif state.screen == "test_alarm":
+            self.text(surface, "TESTALARM", (160, 22), 27, WARNING)
+            self.text(surface, "Medikamente", (160, 55), 40)
+            self.text(surface, "Nur eine Vorschau", (160, 86), 23, WARNING)
+
+        elif state.screen == "result":
+            self.text(surface, state.result, (160, 43), 36, ACCENT)
+            self.text(surface, "Keine Einnahme", (160, 100), 27)
+            self.text(surface, "gespeichert.", (160, 129), 27)
+
+        elif state.screen == "time_status":
+            self.text(surface, "Zeitstatus", (160, 26), 40)
+            if time_confirmed:
+                self.text(surface, "Zeit bestätigt", (160, 77), 36, ACCENT)
+                self.text(surface, "Seit Gerätestart", (160, 118), 27, SECONDARY)
+            else:
+                self.text(surface, "Zeit nicht bestätigt", (160, 77), 31, WARNING)
+                self.text(surface, "WLAN und NTP", (160, 115), 27)
+                self.text(surface, "prüfen.", (160, 141), 27)
+
+        for button in state.buttons():
+            self.button(surface, button, pressed == button.action)
+        return surface
