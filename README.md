@@ -2,9 +2,9 @@
 
 Ein eigenständiger Medikamentenwecker mit Raspberry Pi Zero W, 2,8″ Adafruit PiTFT-Touchscreen und WLAN-basierter Zeitsynchronisation (NTP).
 
-**Projektstatus:** V0.4.5 – Alarmgültigkeit bis maximal Mitternacht, unbeantwortete Alarme nach 15 Minuten verpasst, Tagesübersicht und farbiger Wochen-/Monatskalender, WLAN- und Internetanzeige. 20 automatisierte Tests sowie Jinja-Templaterendering bestanden; TFT, Touch, Netzwerkstatus und Webserver auf dem Pi noch prüfen. Hardware-Watchdog vorerst deaktiviert.
+**Projektstatus:** V0.5 – optionaler VPS-Monitor mit Push-Nachrichten, SQLite-Outbox, Keepalive und Bestätigungsprüfung; Symbolfarben aktualisiert. 27 automatisierte Tests bestanden; VPS- und iPhone-End-to-End-Test ausstehend. Hardware-Watchdog bleibt deaktiviert.
 
-**Aktuelle Installation:** siehe [V0.4 – Betriebssicherheit](#v04--betriebssicherheit). **Update bei bereits eingerichteten Diensten:** siehe V0.4.5.
+**Aktuelle Installation:** siehe [V0.4 – Betriebssicherheit](#v04--betriebssicherheit). **Update bei bereits eingerichteten Diensten:** siehe V0.4.5. Optional: [V0.5 Monitor einrichten](monitor/README.md).
 
 ## Ziel
 
@@ -337,7 +337,7 @@ Für den späteren Alarm sollte die Applikation das USB-Audiogerät über seine 
 
 ### WLAN und Internet
 
-Am linken Rand der Datumszeile zeigt das WLAN-Symbol drei Signalstufen (unter 40 %, 40–69 %, ab 70 %), am rechten Rand zeigt die Weltkugel den von NetworkManager ermittelten Internetstatus. Grün = erreichbar, durchgestrichen/gelb = eingeschränkt/offline, grau = unbekannt (etwa wenn NetworkManagers Connectivity-Check ausgeschaltet ist). Die Abfragen erfolgen in einem Hintergrundthread, WLAN ohne aktiven Rescan. Die Internetanzeige ist unabhängig von der bereits bestätigten Uhrzeit. Kein zusätzlicher externer Prüfdienst und keine Medikamentendaten werden für diese Anzeige übertragen.
+Am linken Rand der Datumszeile zeigt das WLAN-Symbol drei Signalstufen (unter 40 %, 40–69 %, ab 70 %), am rechten Rand zeigt die Weltkugel den von NetworkManager ermittelten Internetstatus. Seit V0.5 grün/blau = erreichbar, grau = eingeschränkt/offline/unbekannt (etwa wenn NetworkManagers Connectivity-Check ausgeschaltet ist). Bei WLAN ohne Verbindung erscheint ein roter Strich. Die Abfragen erfolgen in einem Hintergrundthread, WLAN ohne aktiven Rescan. Die Internetanzeige ist unabhängig von der bereits bestätigten Uhrzeit. Kein zusätzlicher externer Prüfdienst und keine Medikamentendaten werden für diese Anzeige übertragen.
 
 ### Installation bei laufenden Diensten
 
@@ -351,17 +351,11 @@ sudo systemctl restart medclock medclock-web
 
 Kein Neustart nötig; keine Änderung am Hardware-Watchdog. 20 automatisierte Tests, inklusive Tagesablauf, Mitternacht mit Schlummerfunktion, Gruppierung, Kalenderfarben, Navigation und Signalauswertung; die tatsächliche Darstellung und Netzwerkprüfung müssen auf dem Gerät getestet werden. Das Jinja-Webtemplate wurde mit Beispieldaten gerendert, der Flask-/Waitress-End-to-End-Test steht noch aus.
 
-### Planung MedClock Monitor auf dem Infomaniak VPS (noch nicht implementiert)
+## V0.5 – Optionaler MedClock Monitor
 
-Lokales Gerät bleibt autonom. Der VPS empfängt ausschließlich ausgehende, authentifizierte HTTPS-Nachrichten (pro Gerät ein eigener Token, keine Portweiterleitung am Heimrouter). Separater Docker-Container und persistenter DB-Datenträger hinter dem bestehenden nginx/HTTPS, z.B. `monitor.medclock.lmjp.ch` sofern die Domain eingerichtet wird.
+Ein unabhängiger Dienst auf dem Infomaniak VPS empfängt authentifizierte HTTPS-Keepalives und Gruppenstatus. Ein separater Worker prüft den Gerätezustand, fehlende Bestätigungen und Entwarnungen und kann sie via Pushover ans iPhone melden. Keine ausgehenden Medikamentennamen und keine Fernsteuerung. Erinnerungen funktionieren ohne Monitor wie bisher. Einrichten: [Monitor-README](monitor/README.md). Backup und WLAN-Einrichtungsmodus bleiben separat geplant.
 
-- Keepalive alle 60 Sekunden: anonymisierte Geräte-ID, Softwareversion, Gerätezustand, bestätigte Zeit, letzte Scheduler-Aktivität; keine Medikamentennamen.
-- Versioniertes, minimales Zeitplan-Snapshot (tägliche Gruppenzeiten, Zeitzone, Gültigkeitsbeginn, Version) bei Änderung; der Server kann erwartete Bestätigungen auch bei einem Geräteausfall beurteilen.
-- Ereignisse: eindeutige Gruppen-/Ereignis-ID, ursprünglicher Zeitpunkt, Status und tatsächlicher Bestätigungszeitpunkt; keine Medikamentennamen. Der Zeitpunkt/Status kann dennoch gesundheitsbezogen sein: Zugang beschränken und Aufbewahrung definieren.
-- Ausgehende Ereignisse zuerst dauerhaft in einer lokalen SQLite-Outbox erfassen, bis der Server den Empfang bestätigt. Idempotente Übertragung verhindert Duplikate nach WLAN-Unterbrechungen.
-- Bei länger fehlendem Keepalive (Vorschlag 5 Minuten) oder fehlender erwarteter Bestätigung (konfigurierbarer Benachrichtigungszeitpunkt) eine E-Mail senden; Rate-Limit/Entwarnung. Bei fehlender Verbindung lautet der Status zunächst **unbekannt**, nicht automatisch „Medikament vergessen“. Eine verspätete Synchronisation korrigiert den Status.
-- Der Server kann keine Erinnerungen auf dem Pi verändern und keine Einnahme bestätigen. Für geplante Abwesenheiten könnten wir eine zeitlich begrenzte Pause der Monitor-Benachrichtigungen vorsehen (noch zu entscheiden).
-- Manuelles, optional verschlüsseltes Backup separat in V0.7. Keine Fernverwaltung und kein öffentliches lokales Konfigurationsinterface.
+WLAN: bei fehlender Verbindung grau mit rotem Strich; Weltkugel: grün/blau bei verfügbarem Internet, sonst grau.
 
 ## V0.4.4 – Schneller, sanfter Lautstärke-Beep
 

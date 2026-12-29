@@ -87,6 +87,25 @@ class Store:
             columns = {row["name"] for row in db.execute("PRAGMA table_info(occurrences)")}
             if "confirmed_late" not in columns:
                 db.execute("ALTER TABLE occurrences ADD COLUMN confirmed_late INTEGER NOT NULL DEFAULT 0 CHECK(confirmed_late IN (0,1))")
+            # Optional monitoring: no queue until explicitly enabled. The
+            # outbox is committed atomically with changes to an occurrence.
+            db.execute("""CREATE TABLE IF NOT EXISTS monitor_state (
+                id INTEGER PRIMARY KEY CHECK(id=1), stream_id TEXT NOT NULL,
+                bootstrapped INTEGER NOT NULL DEFAULT 0)""")
+            db.execute("""CREATE TABLE IF NOT EXISTS monitor_outbox (
+                seq INTEGER PRIMARY KEY AUTOINCREMENT,
+                day TEXT NOT NULL, hhmm TEXT NOT NULL, scheduled_at INTEGER NOT NULL,
+                status TEXT NOT NULL, resolved_at REAL, snooze_until REAL,
+                confirmed_late INTEGER NOT NULL)""")
+            for trigger, event, condition in (
+                    ("monitor_insert", "INSERT", "1"),
+                    ("monitor_update", "UPDATE OF status,resolved_at,snooze_until,confirmed_late",
+                     "OLD.status IS NOT NEW.status OR OLD.resolved_at IS NOT NEW.resolved_at OR "
+                     "OLD.snooze_until IS NOT NEW.snooze_until OR OLD.confirmed_late IS NOT NEW.confirmed_late")):
+                db.execute(f"""CREATE TRIGGER IF NOT EXISTS {trigger} AFTER {event} ON occurrences
+                    WHEN EXISTS(SELECT 1 FROM monitor_state WHERE id=1) AND ({condition})
+                    BEGIN INSERT INTO monitor_outbox(day,hhmm,scheduled_at,status,resolved_at,snooze_until,confirmed_late)
+                    VALUES(NEW.day,NEW.hhmm,NEW.scheduled_at,NEW.status,NEW.resolved_at,NEW.snooze_until,NEW.confirmed_late); END""")
             db.execute("INSERT OR IGNORE INTO audio_settings(id,tone,volume) VALUES(1,?,?)", (DEFAULT_TONE, DEFAULT_VOLUME))
 
     @contextmanager

@@ -80,13 +80,12 @@ class MedClockUI:
             pygame.draw.arc(surface, color, rect, math.pi/4, 3*math.pi/4, 2)
         pygame.draw.circle(surface, active if wifi_level else dim, (18, 25), 2)
         if wifi_level == 0:
-            pygame.draw.line(surface, WARNING, (6, 11), (30, 27), 2)
-        color = ACCENT if internet == "full" else dim if internet == "unknown" else WARNING
+            pygame.draw.line(surface, (247,124,124), (6, 11), (30, 27), 2)
+        color = ACCENT if internet == "full" else dim
+        meridian = (105, 185, 255) if internet == "full" else dim
         pygame.draw.circle(surface, color, (301, 19), 10, 2)
-        pygame.draw.ellipse(surface, color, pygame.Rect(296,9,10,20), 1)
-        pygame.draw.line(surface, color, (291,19), (311,19), 1)
-        if internet in ("none", "portal", "limited"):
-            pygame.draw.line(surface, WARNING, (291,9), (311,29), 2)
+        pygame.draw.ellipse(surface, meridian, pygame.Rect(296,9,10,20), 1)
+        pygame.draw.line(surface, meridian, (291,19), (311,19), 1)
 
     def draw(self, state, now, time_confirmed, pressed=None, ip_seconds=0, volume_feedback=False):
         surface = pygame.Surface((WIDTH, HEIGHT), 0, 16, MASKS)
