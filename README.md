@@ -2,7 +2,7 @@
 
 Ein eigenständiger Medikamentenwecker mit Raspberry Pi Zero W, 2,8″ Adafruit PiTFT-Touchscreen und WLAN-basierter Zeitsynchronisation (NTP).
 
-**Projektstatus:** V0.4 – systemd-Autostart, Software-Watchdogs, optionale Aktivierung des vorhandenen Hardware-Watchdogs und Wiederherstellung nach Stromausfall implementiert. Automatisierte Tests erfolgreich; systemd und Hardware auf dem Pi noch zu bestätigen. V0.2 wurde auf dem Pi bestätigt.
+**Projektstatus:** V0.4 – systemd-Autostart, Software-Watchdogs, separat zu prüfender Hardware-Watchdog und Wiederherstellung nach Stromausfall implementiert. Automatisierte Tests erfolgreich; systemd und Hardware auf dem Pi noch zu bestätigen. V0.2 wurde auf dem Pi bestätigt.
 
 **Aktuelle Installation/Update:** siehe [V0.4 – Betriebssicherheit](#v04--betriebssicherheit).
 
@@ -330,7 +330,22 @@ git pull --ff-only
 bash install-systemd.sh
 ```
 
-Das Installationsskript benötigt die bereits installierten Python-/Hardwarepakete und Gruppen `video,input,gpio,audio`. Es installiert zwei systemd-Dienste mit dem aktuellen Benutzer, dessen Home-Verzeichnis und dem tatsächlichen Repository-Pfad. Es konfiguriert den Hardware-Watchdog **nur dann**, wenn `/dev/watchdog0` vorhanden und kein separater `watchdog.service` aktiv ist. Es versucht bei Bedarf, das Raspberry-Pi-Watchdog-Kernelmodul zu laden. Andernfalls bleibt der Software-Watchdog aktiv und eine Warnung wird ausgegeben.
+Das Installationsskript benötigt die bereits installierten Python-/Hardwarepakete und Gruppen `video,input,gpio,audio`. Es installiert zwei systemd-Dienste mit dem aktuellen Benutzer, dessen Home-Verzeichnis und dem tatsächlichen Repository-Pfad. Die Service-Dateien werden vor dem Reload atomar ersetzt und mit `sync` dauerhaft geschrieben. **Der Hardware-Watchdog wird dabei nicht verändert.** Die Software-Watchdogs der beiden MedClock-Dienste bleiben aktiv.
+
+#### Falls der Zero beim Installieren unerwartet neu startet
+
+Auf dem ersten Zero trat beim systemd-Reload ein ungeplanter Neustart mit leeren Unit-Dateien auf. Der bereits konfigurierte Hardware-Watchdog (1 Minute) ist ein möglicher Auslöser, noch nicht nachgewiesen. Für den isolierten Software-Watchdog-Test den systemweiten Runtime-Watchdog vorübergehend durch einen eigenen Drop-in ausschalten und die Änderung vor einem geordneten Neustart synchronisieren:
+
+```bash
+sudo install -d /etc/systemd/system.conf.d
+printf '[Manager]\nRuntimeWatchdogSec=0\n' | sudo tee /etc/systemd/system.conf.d/99-medclock-watchdog-debug.conf
+sync
+sudo reboot
+```
+
+Nach dem Neustart prüfen: `systemctl show -p RuntimeWatchdogUSec` muss 0 melden. Danach `sudo systemctl unmask medclock.service medclock-web.service` ausführen und die Installation erneut starten. Die alten leeren Unit-Dateien werden ersetzt. Der systemweite Hardware-Watchdog bleibt bis zur separaten Prüfung ausgeschaltet; dieser Debug-Drop-in ist ausdrücklich temporär. Keine bestehenden fremden Watchdog-Einstellungen löschen.
+
+Hardware-Watchdog später separat prüfen: die Beispielkonfiguration `systemd/90-medclock-watchdog.conf` wird nicht automatisch installiert. Erst nach stabilem Betrieb und Prüfung des tatsächlichen Hardware-Timeouts entscheiden, ob und mit welchem Timeout sie aktiviert wird. Den Debug-Drop-in dann gezielt entfernen; zuvor Konfiguration und Logs prüfen.
 
 ```bash
 sudo reboot
@@ -353,7 +368,7 @@ Der Webserver ist weiterhin über Taster 3 (IP-Adresse, Port 8080) erreichbar. O
 | --- | --- |
 | GUI | Neustart nach Prozessende (5 Sekunden Wartezeit); ein systemd-Watchdog von 30 Sekunden erkennt eine blockierte Hauptschleife |
 | Webinterface | Supervisor prüft WLAN-IP und tatsächliche HTTP-Antwort mit Datenbankzugriff; nach 15 Sekunden ohne gesunde Antwort oder bei Prozessende Neustart durch systemd |
-| Betriebssystem | Bei vorhandenem Hardware-Watchdog: systemd bedient den Watchdog mit konfiguriertem Timeout von 10 Sekunden; bei einem Systemhänger soll der Pi neu starten |
+| Betriebssystem | Hardware-Watchdog separat zu prüfen; nicht automatisch installiert oder aktiviert |
 | USB-Audio | Blockierte Wiedergabe wird nach fünf Sekunden beendet und beim nächsten Impuls erneut versucht; Fehleranzeige am Alarm |
 
 Fehlendes WLAN oder fehlende NTP-Bestätigung sind erwartete Zustände und werden **nicht** mit einem Reboot bestraft. Die GUI zeigt einen Zeit-/Speicherfehler an; der Web-Supervisor wartet auf eine nutzbare Adresse. Ein lokaler HTTP-Status unter `/healthz` meldet ausschliesslich `ok` oder einen Fehler und unterliegt derselben LAN-Zugriffsbeschränkung. Externe Statusmeldungen sind erst für V0.6 geplant.
@@ -385,11 +400,12 @@ Tests ausschliesslich mit fiktiven Medikamenten durchführen und eine unabhängi
 5. WLAN am Router kurz unterbrechen (nicht während eines echten Alarms). Die lokale Uhr und fiktive Erinnerung müssen weiterlaufen, das Webinterface nach Wiederverbindung zurückkehren.
 6. Hardware-Watchdog: Existenz des Geräts und aktive Konfiguration prüfen (keinen absichtlichen Kernelabsturz im Produktivbetrieb auslösen).
 
-Bei Problemen Autostart und unseren Hardware-Watchdog rückgängig machen:
+Bei Problemen Autostart und eine zuvor manuell installierte MedClock-Hardware-Watchdog-Konfiguration rückgängig machen:
 
 ```bash
 sudo systemctl disable --now medclock medclock-web
 sudo rm -f /etc/systemd/system.conf.d/90-medclock-watchdog.conf
+sync
 sudo reboot
 ```
 

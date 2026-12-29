@@ -36,23 +36,22 @@ for unit in medclock.service medclock-web.service; do
 done
 systemd-analyze verify "$tmp/medclock.service" "$tmp/medclock-web.service"
 
-sudo install -m 0644 "$tmp/medclock.service" /etc/systemd/system/medclock.service
-sudo install -m 0644 "$tmp/medclock-web.service" /etc/systemd/system/medclock-web.service
-
-if [[ ! -c /dev/watchdog0 ]]; then
-    sudo modprobe bcm2835_wdt || true
-fi
-if [[ -c /dev/watchdog0 ]] && ! systemctl is-active --quiet watchdog.service; then
-    sudo install -d -m 0755 /etc/systemd/system.conf.d
-    sudo install -m 0644 "$repo/systemd/90-medclock-watchdog.conf" /etc/systemd/system.conf.d/90-medclock-watchdog.conf
-    echo "Hardware-Watchdog für den nächsten Neustart konfiguriert."
-else
-    echo "WARNUNG: Hardware-Watchdog nicht automatisch aktiviert (Gerät fehlt oder separater Watchdog-Dienst aktiv)." >&2
-fi
-
+# Do not modify PID 1's hardware watchdog configuration during setup.
+# Stage, flush and atomically replace each unit so a reset cannot leave
+# a truncated unit file (systemd treats empty units as masked).
+echo "Installiere systemd-Dienste ..."
+for unit in medclock.service medclock-web.service; do
+    staged="/etc/systemd/system/.$unit.medclock-new"
+    sudo install -m 0644 "$tmp/$unit" "$staged"
+    sudo sync -f "$staged"
+    sudo mv -fT -- "$staged" "/etc/systemd/system/$unit"
+done
+sync
+echo "Systemd-Konfiguration wird neu geladen (Hardware-Watchdog unverändert) ..."
 sudo systemctl daemon-reload
 sudo systemctl enable medclock.service medclock-web.service
 # Restart also applies new units on an update; never delete or move user data.
 sudo systemctl restart medclock.service medclock-web.service
-echo "MedClock-Dienste installiert. Hardware-Watchdog nach Neustart prüfen."
+sync
+echo "MedClock-Dienste installiert. Software-Watchdogs aktiv; Hardware-Watchdog separat prüfen."
 systemctl --no-pager status medclock.service medclock-web.service
