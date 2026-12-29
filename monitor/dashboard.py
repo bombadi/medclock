@@ -221,10 +221,12 @@ def read_model(db, now, query):
     notices = [dict(r) for r in db.execute("SELECT created,message,delivered,attempts FROM notices ORDER BY id DESC LIMIT 30")]
     incidents = [dict(r) for r in db.execute("SELECT opened,reason FROM incidents WHERE closed IS NULL ORDER BY opened DESC")]
     count = db.execute("SELECT COUNT(*) FROM notices WHERE delivered IS NULL").fetchone()[0]
+    backups = [dict(r) for r in db.execute("""SELECT created_at,received_at,kind FROM config_backups
+                WHERE device=? ORDER BY seq DESC LIMIT 5""", (os.environ.get("MEDCLOCK_DEVICE_ID","medclock-01"),))]
     return dict(today=today, month=month, selected=selected, weeks=weeks, by_day=by_day,
                 today_rows=todays_rows, selected_rows=by_day.get(selected.isoformat(), []),
                 heartbeat=dict(hb) if hb else None, tick=worker[0] if worker else None,
-                notices=notices, incidents=incidents, pending_push=count)
+                notices=notices, incidents=incidents, pending_push=count, backups=backups)
 
 
 def age_text(seconds):
@@ -356,6 +358,13 @@ def render(model, now):
                            f'<span>{e(notice["message"])}</span>{pill(badge,"snoozed" if pending else "")}</article>')
     logs = "".join(notice_html) if notice_html else '<p class="empty-message">Noch keine Monitor-Ereignisse protokolliert.</p>'
     events_html = f'<section class="panel noticepanel"><div class="panelhead"><h2>Ereignisprotokoll</h2><span class="small muted">Letzte 30</span></div>{logs}</section>'
+    labels={"initial":"Erstsicherung","plan":"Medikamentenplan","audio":"Ton / Lautstärke",
+            "manual":"Manuell","restore":"Wiederherstellung"}
+    backup_rows="".join(f'<article class="notice"><time>{e(format_time(row["received_at"],True))}</time>'
+                        f'<span>{e(labels.get(row["kind"],"Konfiguration"))}</span>{pill("Gesichert")}</article>'
+                        for row in model.get("backups",[]))
+    backup_rows=backup_rows or '<p class="empty-message">Noch keine Konfigurationssicherung empfangen.</p>'
+    backup_html=f'<section class="panel noticepanel"><div class="panelhead"><h2>Konfigurations-Backups</h2><span class="small muted">Letzte 5</span></div>{backup_rows}<p class="small muted">Wiederherstellung nur im lokalen MedClock-Webinterface.</p></section>'
     incident_html = ('<section class="incidents"><h3>Offene Monitor-Meldungen</h3>' +
                      "".join(f'<p>{e(i["reason"])}</p>' for i in model["incidents"][:10]) + '</section>') if model["incidents"] else ""
     # Auto-refresh the default overview only; historical day navigation does not jump.
@@ -375,8 +384,8 @@ def render(model, now):
     <div class="header-actions"><a class="action" href="{e(refresh_href)}" aria-label="Aktualisieren">
     <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><path d="M20 7v5h-5M4 17v-5h5M6 8a7 7 0 0 1 12-1l2 5M4 12l2 5a7 7 0 0 0 12-1"/></svg><span class="refresh-label">Aktualisieren</span></a></div></header>
     <section class="statusbar {color}"><div class="statuscopy"><span class="statusdot"></span><div><h2>{e(state)}</h2><p class="small">{e(explanation)}</p></div></div><p class="small updated">Stand {stamp} Uhr</p></section>
-    {incident_html}<div class="stats">{stats}</div><div class="content">{calendar_html}{day_html}</div>{events_html}
-    <footer><span>{e(worker_label)} · {e(push_label)} · {model["pending_push"]} Meldungen ausstehend</span><span>Nur lesend · Keine Medikamentennamen · Bestätigung ist keine Einnahmekontrolle</span></footer>
+    {incident_html}<div class="stats">{stats}</div><div class="content">{calendar_html}{day_html}</div>{backup_html}{events_html}
+    <footer><span>{e(worker_label)} · {e(push_label)} · {model["pending_push"]} Meldungen ausstehend</span><span>Nur lesend · Keine Medikamentennamen in der Anzeige · Bestätigung ist keine Einnahmekontrolle</span></footer>
     </main></body></html>"""
 
 

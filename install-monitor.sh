@@ -6,9 +6,15 @@ if [[ $EUID == 0 ]] || ! sudo test -s /etc/medclock-monitor.env; then
     exit 1
 fi
 # Root-owned credentials are read by systemd only.
-tmp="$(mktemp)"
-trap 'rm -f "$tmp"' EXIT
-sed -e "s|@USER@|$(id -un)|g" -e "s|@HOME@|$HOME|g" systemd/medclock-monitor.service > "$tmp"
-sudo install -m 0644 "$tmp" /etc/systemd/system/medclock-monitor.service
+tmp="$(mktemp -d)"
+trap 'rm -rf "$tmp"' EXIT
+for unit in medclock-monitor.service medclock-backup.service; do
+    sed -e "s|@USER@|$(id -un)|g" -e "s|@HOME@|$HOME|g" "systemd/$unit" > "$tmp/$unit"
+    sudo install -m 0644 "$tmp/$unit" "/etc/systemd/system/.$unit.new"
+    sudo sync -f "/etc/systemd/system/.$unit.new"
+    sudo mv -fT "/etc/systemd/system/.$unit.new" "/etc/systemd/system/$unit"
+done
 sudo systemctl daemon-reload
-sudo systemctl enable --now medclock-monitor.service
+sudo systemctl enable medclock-monitor.service medclock-backup.service
+sudo systemctl restart medclock-monitor.service medclock-backup.service
+sync

@@ -2,9 +2,9 @@
 
 Ein eigenständiger Medikamentenwecker mit Raspberry Pi Zero W, 2,8″ Adafruit PiTFT-Touchscreen und WLAN-basierter Zeitsynchronisation (NTP).
 
-**Projektstatus:** V0.6.1 – vereinfachte WLAN-Wiederherstellung am TFT nur ohne WLAN-Verbindung, automatische Wiederverbindung und direkte lokale Webverwaltung. Der VPS-Monitor bleibt V0.5.1. Hardware-Watchdog bleibt deaktiviert. WLAN-Hardware-Test auf dem Pi ausstehend.
+**Projektstatus:** V0.7 – automatische Konfigurationssicherungen zum VPS, fünf Versionen und lokale Wiederherstellung. WLAN-Wiederherstellung wie V0.6.1. Hardware-Watchdog bleibt deaktiviert. End-to-End-Tests auf Pi und VPS ausstehend.
 
-**Aktuelle Installation:** siehe [V0.4 – Betriebssicherheit](#v04--betriebssicherheit). **Update bei bereits eingerichteten Diensten:** siehe [V0.6.1 – WLAN-Einrichtung](#v061--wlan-einrichtung). Optional: [Monitor einrichten und Dashboard aktivieren](monitor/README.md).
+**Aktuelle Installation:** siehe [V0.4 – Betriebssicherheit](#v04--betriebssicherheit). **Update bei bereits eingerichteten Diensten:** siehe [V0.7 – automatische Backups](#v07--automatische-backups). Optional: [Monitor einrichten und Dashboard aktivieren](monitor/README.md).
 
 ## Ziel
 
@@ -351,6 +351,51 @@ sudo systemctl restart medclock medclock-web
 
 Kein Neustart nötig; keine Änderung am Hardware-Watchdog. 20 automatisierte Tests, inklusive Tagesablauf, Mitternacht mit Schlummerfunktion, Gruppierung, Kalenderfarben, Navigation und Signalauswertung; die tatsächliche Darstellung und Netzwerkprüfung müssen auf dem Gerät getestet werden. Das Jinja-Webtemplate wurde mit Beispieldaten gerendert, der Flask-/Waitress-End-to-End-Test steht noch aus.
 
+## V0.7 – automatische Backups
+
+Das optionale Backup verwendet den bestehenden HTTPS-Monitor und dessen Geräte-Token. **Nur Einstellungen**: Medikamentennamen, tägliche Uhrzeiten, Aktiv/Inaktiv, Alarmton und Lautstärke. Keine Einnahmehistorie, offenen Alarme, Monitor-Streams, WLAN-Profile/Passwörter oder API-Tokens. Der Benutzer hat Speicherung im Klartext auf dem eigenen VPS gewählt; HTTPS schützt die Übertragung. Die gesicherten Namen sind daher sensible Daten auf dem VPS, auch wenn das Dashboard nur Backup-Metadaten zeigt.
+
+### Update (bereits eingerichteter Monitor)
+
+Zuerst auf dem VPS:
+
+```bash
+cd /opt/medclock-monitor
+git pull --ff-only
+cd monitor
+sudo docker compose up -d --build
+sudo docker compose ps
+curl -fsS https://medclock.lmjp.ch/healthz
+```
+
+Das persistente Docker-Volume `monitor-data` und die vorhandene `.env` bleiben erhalten. Keine neuen Ports, keine Token- oder nginx-Änderungen. **Nicht** `docker compose down -v` ausführen.
+
+Danach auf dem Pi:
+
+```bash
+cd ~/medclock
+git pull --ff-only
+python3 -m unittest -v test_backup test_wifi test_medclock test_monitor test_dashboard
+bash install-monitor.sh
+sudo systemctl restart medclock.service medclock-web.service
+systemctl status medclock-backup.service --no-pager
+```
+
+Bei bestehender WLAN-Einrichtung ist kein neuer WLAN-Installer nötig. Die Datei `/etc/medclock-monitor.env` wird weiterverwendet; ohne eingerichteten Monitor zuerst die [Monitor-Anleitung](monitor/README.md) befolgen. Der Backup-Dienst ist unabhängig vom Keepalive-Dienst, der Alarm-GUI und dem Webserver. Der Hardware-Watchdog wird nicht verändert.
+
+### Bedienung und Verhalten
+
+- Lokal im Webinterface **System** öffnen. Die fünf letzten auf dem VPS bestätigten Versionen werden mit Erstellung/Empfang und Änderungsart angezeigt; die VPS-Dashboard-Seite zeigt dieselbe Historie nur lesend.
+- Reale Planänderungen (Hinzufügen, Bearbeiten, Entfernen, Aktiv/Inaktiv) und Audioänderungen (auch Taster 1/2) erfassen automatisch eine Version. Unveränderte Einstellungen werden nicht erneut gesichert. **Jetzt sichern** erstellt auf Wunsch eine neue manuelle Version. Ist noch kein Backup vorhanden, erfolgt eine Erstsicherung.
+- Bei fehlender Verbindung bleiben die letzten fünf noch nicht übertragenen Versionen in der lokalen SQLite-Datenbank. Ein Hintergrunddienst sendet sie in Reihenfolge mit Wiederholungsversuchen; das VPS-Archiv behält maximal fünf Versionen. Die Übertragung blockiert keine Erinnerungen. Zeiten der Erstellung können bei noch nicht synchronisierter Pi-Uhr abweichen; VPS-Empfangszeit wird separat angezeigt.
+- **Ansehen / Restore** lädt die ausgewählte Version als Vorschau. Den vollständigen Medikamentenplan, Ton und Lautstärke prüfen und ausdrücklich bestätigen. Nur bei gültiger Uhrzeit; wenn sich die aktuelle Konfiguration in der Zwischenzeit geändert hat, Vorschau abbrechen und neu laden.
+- Die Wiederherstellung verändert niemals bereits erzeugte Erinnerungen, Bestätigungen, Einnahmehistorie, Monitor-Stream oder Scheduler-Checkpoint. Unveränderte Einträge behalten ihren ursprünglichen Gültigkeitsbeginn; neu hinzukommende/geänderte Einträge gelten ab Wiederherstellung, ohne rückwirkende Alarme. Eine Wiederherstellung selbst erstellt eine neue Backup-Version.
+- Auf einer neu installierten SD-Karte wird bei vorhandenen VPS-Versionen keine automatische leere Erstsicherung hochgeladen. Mit bestehendem Geräte-Token kann die Konfiguration wiederhergestellt werden. WLAN, Betriebssystem und Monitor-Zuordnung müssen separat eingerichtet werden. Bei einer neuen lokalen Monitor-Stream-ID ist ggf. eine separate manuelle Monitor-Neuregistrierung erforderlich; dies ist kein vollständiges SD-Karten-Abbild.
+
+### Praxistest
+
+Mit einem Testeintrag und/oder Lautstärkeänderung eine neue Version erzeugen, unter **System** die Übertragung beobachten und die Backup-Historie auf dem VPS-Dashboard prüfen. Eine frühere Version in der Vorschau ansehen, bewusst wiederherstellen und kontrollieren, dass der Einnahmeverlauf unverändert ist. Vor produktiver Nutzung genau prüfen, ob der gesamte Plan und die Audioeinstellungen stimmen. Bei Fehlern: `journalctl -u medclock-backup.service -n 30 --no-pager`.
+
 ## V0.6.1 – WLAN-Einrichtung
 
 NetworkManager verwaltet die WLAN-Zugangsdaten dauerhaft in seinen systemeigenen, root-geschützten Profilen. Bestehende WLAN-Profile werden übernommen, nicht umgeschrieben. Profile mit aktivierter Auto-Verbindung können bei fehlender Verbindung automatisch wiederverwendet werden. Unter mehreren gleichzeitig verfügbaren Profilen entscheidet die höhere Priorität; eine bereits funktionierende Verbindung wird nicht allein wegen eines höher priorisierten WLANs getrennt. Prioritäten: Bevorzugt +100, Normal 0, Reserve −100.
@@ -395,7 +440,7 @@ Automatische Tests: offline-only TFT, direkt zugängliche LAN-Webverwaltung, CSR
 
 ## V0.5 – Optionaler MedClock Monitor
 
-Ein unabhängiger Dienst auf dem Infomaniak VPS empfängt authentifizierte HTTPS-Keepalives und Gruppenstatus. Ein separater Worker prüft den Gerätezustand, fehlende Bestätigungen und Entwarnungen und kann sie via Pushover ans iPhone melden. Keine ausgehenden Medikamentennamen und keine Fernsteuerung. Erinnerungen funktionieren ohne Monitor wie bisher. Einrichten: [Monitor-README](monitor/README.md). Backup und WLAN-Einrichtungsmodus bleiben separat geplant.
+Ein unabhängiger Dienst auf dem Infomaniak VPS empfängt authentifizierte HTTPS-Keepalives und Gruppenstatus. Ein separater Worker prüft den Gerätezustand, fehlende Bestätigungen und Entwarnungen und kann sie via Pushover ans iPhone melden. Keepalives und Push-Nachrichten enthalten keine Medikamentennamen. Das separate V0.7-Konfigurationsbackup enthält Namen wie ausdrücklich gewählt. Keine Fernsteuerung; Restore ausschliesslich nach lokaler Bestätigung. Erinnerungen funktionieren ohne Monitor wie bisher. Einrichten: [Monitor-README](monitor/README.md).
 
 WLAN: bei fehlender Verbindung grau mit rotem Strich; Weltkugel: grün/blau bei verfügbarem Internet, sonst grau.
 
@@ -558,7 +603,7 @@ V0.4 wurde mit zehn automatisierten Tests, Python-Syntaxprüfung, Bash-Syntaxpr�
 - **V0.4** Betriebssicherheit und lokale Watchdogs.
 - **V0.5 / V0.5.1** MedClock Monitor auf Infomaniak: HTTPS-Keepalive, Bestätigungsereignisse, Push-Benachrichtigungen und passwortgeschütztes Nur-Lese-Dashboard.
 - **V0.6.1** WLAN-Recovery nur bei fehlendem WLAN (Taster 4), manuelle Bildschirmtastatur und direkt im LAN verwaltbare WLAN-Profile. Kein Hotspot nötig für die manuelle TFT-Einrichtung.
-- **V0.7** Manuelles Backup/Restore, optional verschlüsselt auf Infomaniak.
+- **V0.7** automatische Konfigurationsbackups (letzte fünf auf dem VPS), Vorschau und lokal bestätigter Restore; manueller Backup-Knopf.
 - **V1.0** Dauertest und Fehlersimulation. Keine Batterie, kein Nachtmodus.
 
 ## V0.3: Zehn Alarmtöne und Lautstärke
@@ -737,6 +782,7 @@ Erfasste Bestätigungen sind Benutzerangaben und kein Nachweis der tatsächliche
 - [ ] Neustart, Stromausfall, verpasste Alarme und Zeitumstellungen testen
 - [x] V0.5 / V0.5.1: VPS-Monitor, Dashboard und Push-Keepalive vom Anwender bestätigt
 - [x] V0.6.1: direkte WLAN-Profilverwaltung und Offline-TFT-Einrichtung implementiert
+- [x] V0.7: automatische Settings-Backups und lokaler Restore implementiert; End-to-End-Test ausstehend
 - [ ] WLAN-Wiederverbindung und Verhalten bei Internet-Ausfall verifizieren
 - [ ] Optional Read-only-Root-Dateisystem mit separatem beschreibbarem Datenbereich evaluieren
 - [ ] Gehäuse entwerfen und drucken

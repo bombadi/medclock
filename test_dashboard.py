@@ -144,6 +144,20 @@ class DashboardTests(unittest.TestCase):
         self.assertEqual(dashboard.calendar_state([{"status":"confirmed","confirmed_late":1}]),"late")
         self.assertEqual(dashboard.calendar_state(rows("missed","pending")),"missed")
 
+    def test_backup_metadata_never_displays_config(self):
+        from monitor import backups
+        payload={"device_id": app.DEVICE,"backup_id":"a"*32,"created_at":self.now,
+                 "kind":"plan","config":{"schema":1,"reminders":[{"name":"Private backup medication","hhmm":"08:00","enabled":1}],
+                                        "tone":"01-sanfter-gong","volume":35}}
+        with app.database(self.path) as db:
+            backups.put(db,payload,self.now,app.DEVICE)
+        status,_,body=self.request(self.auth)
+        self.assertEqual(status,"200 OK")
+        self.assertIn("Konfigurations-Backups",body)
+        self.assertIn("Medikamentenplan",body)
+        self.assertNotIn("Private backup medication",body)
+        self.assertNotIn("a"*32,body)
+
     def test_dashboard_does_not_mutate_database(self):
         self.sample()
         with app.database(self.path) as db:

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""MedClock V0.6.1 — on-device reminder and alarm prototype."""
+"""MedClock V0.7 — on-device reminder and alarm prototype."""
 
 import argparse
 from datetime import datetime, date, timedelta
@@ -227,7 +227,7 @@ def main():
                     print(f"Lautstärke {delta:+}%: BCM GPIO {pin}", flush=True)
                 except Exception as exc:
                     print(f"WARNING: Volume button GPIO {pin} unavailable: {exc}", flush=True)
-        print(f"MedClock V0.6.1: {args.device}, {touch.name}")
+        print(f"MedClock V0.7: {args.device}, {touch.name}")
         print("Experimental reminder prototype. Ctrl+C ends the program.")
         try:
             store = Store()

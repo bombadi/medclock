@@ -14,9 +14,10 @@ from pathlib import Path
 from zoneinfo import ZoneInfo
 
 if __package__:
-    from . import dashboard
+    from . import dashboard, backups
 else:
     import dashboard
+    import backups
 
 ZONE = ZoneInfo("Europe/Zurich")
 PATH = Path(os.environ.get("MONITOR_DB", "/data/monitor.sqlite3"))
@@ -67,6 +68,8 @@ def initialize(path=None):
             CREATE TABLE IF NOT EXISTS worker_state (
                 id INTEGER PRIMARY KEY CHECK(id=1), tick REAL NOT NULL);
         """)
+        backups.init(db)
+    os.chmod(path or PATH, 0o600)
 
 
 def require(condition):
@@ -295,6 +298,28 @@ def application(environ,start_response):
                 require(0<size<=MAX_BODY)
                 payload=json.loads(environ["wsgi.input"].read(size))
                 code,result="200 OK",{"ack":sync(payload,time.time())}
+        elif path=="/api/v1/backups" and method in ("GET","POST"):
+            if not authorized(environ,"MEDCLOCK_API_TOKEN"):
+                code,result="401 Unauthorized",{"error":"unauthorized"}
+            elif method=="GET":
+                with database() as db:
+                    code,result="200 OK",{"backups":backups.metadata(db,DEVICE)}
+            else:
+                size=int(environ.get("CONTENT_LENGTH") or "0")
+                require(0<size<=MAX_BODY)
+                payload=json.loads(environ["wsgi.input"].read(size))
+                with database() as db:
+                    code,result="200 OK",backups.put(db,payload,time.time(),DEVICE)
+        elif path.startswith("/api/v1/backups/") and method=="GET":
+            if not authorized(environ,"MEDCLOCK_API_TOKEN"):
+                code,result="401 Unauthorized",{"error":"unauthorized"}
+            else:
+                identifier=path.rsplit("/",1)[-1]
+                require(backups.ID.fullmatch(identifier))
+                with database() as db:
+                    item=backups.get(db,DEVICE,identifier)
+                if item is not None:
+                    code,result="200 OK",item
         elif path=="/api/v1/status" and method=="GET":
             if not authorized(environ,"MONITOR_ADMIN_TOKEN"):
                 code,result="401 Unauthorized",{"error":"unauthorized"}

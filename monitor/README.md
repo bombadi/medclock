@@ -1,6 +1,22 @@
-# MedClock Monitor (V0.5.1)
+# MedClock Monitor (V0.7)
 
-Optional für genau ein Gerät. Der Pi behält seinen Tagesplan, die Alarmsteuerung und alle Medikamentennamen lokal. Der VPS speichert Geräte-ID, Zeitplan (Gruppenzeiten), Zeit-/Dienststatus und Bestätigungen. Auch diese Daten sind sensibel. Push-Nachrichten enthalten Uhrzeit und Status, keine Namen. Pushover ist ein Drittanbieter. Keine Fernsteuerung, kein öffentliches Einstellungsinterface, kein Passwort für das lokale Pi-Webinterface; die Monitor-API ist token-geschützt und das neue öffentliche, rein lesende Dashboard hat ein separates Passwort.
+Optional für genau ein Gerät. Der Pi steuert Alarme und Bestätigungen lokal. Die Monitor-Telemetrie speichert Geräte-ID, Zeitplan (Gruppenzeiten), Zeit-/Dienststatus und Bestätigungen. Seit V0.7 werden zusätzlich auf ausdrücklichen Wunsch die letzten fünf Konfigurationsbackups inklusive Medikamentennamen im Klartext im VPS-Datenvolume gespeichert; der Transport ist HTTPS. Das Dashboard zeigt nur Backup-Metadaten, keine Medikamentennamen. Auch diese Daten sind sensibel. Push-Nachrichten enthalten Uhrzeit und Status, keine Namen. Pushover ist ein Drittanbieter. Keine Fernsteuerung, kein öffentliches Einstellungsinterface, kein Passwort für das lokale Pi-Webinterface; die Monitor-API ist token-geschützt und das neue öffentliche, rein lesende Dashboard hat ein separates Passwort.
+
+## V0.7 – Konfigurations-Backups
+
+```bash
+cd /opt/medclock-monitor
+git pull --ff-only
+cd monitor
+sudo docker compose up -d --build
+sudo docker compose ps
+curl -fsS https://medclock.lmjp.ch/healthz
+```
+
+Die bestehende `.env`, das Volume `monitor-data` und die Nginx-Konfiguration bleiben erhalten. Beim Containerstart wird die zusätzliche Tabelle automatisch angelegt. Nicht `down -v` verwenden. Die API nimmt über denselben Geräte-Token, TLS und dieselbe Geräte-ID maximal fünf Konfigurationsstände entgegen; auf dem VPS nur lesende Metadaten im Dashboard, kein Fern-Restore. Ein Restore wird im lokalen Pi-Webinterface unter **System** ausgewählt, geladen, geprüft und bewusst bestätigt. Der API-Token ist auch zum Lesen der sensiblen Backup-Inhalte berechtigt und muss geheim bleiben. Auch Host-/Volume-Sicherungen des VPS können ältere Daten enthalten.
+
+Pi-Update und Ablauf: [V0.7 im Projekt-README](../README.md#v07--automatische-backups). Bei neuer SD-Karte bleiben die VPS-Backups unabhängig vom Monitor-Stream verfügbar; die Monitor-Stream-Zuordnung muss separat korrekt wiederhergestellt werden.
+
 
 ## Dashboard aktivieren / bestehende VPS-Installation aktualisieren
 
@@ -133,7 +149,7 @@ Keine Änderung am Hardware-Watchdog. Die Aktivierung erzeugt eine persistente S
 - Nachträgliche Bestätigung am selben Tag nach einem entsprechenden Alarm: Entwarnung. Kein Erinnerungsstau nach Mitternacht. Reguläre Bestätigungen ohne Push.
 - Keine neue fehlende-Bestätigung-Meldung bei Offlinezustand. Bei minutenlang fehlendem Heartbeat wird primär die Erreichbarkeit gemeldet.
 - Serverzustand bleibt im Docker-Volume monitor-data erhalten; der Worker ist unabhängig vom Pi. Gruppen und geschlossene Vorfälle werden bei gesundem Sync-Kontext nach etwa einem Monat bereinigt. Empfangs-IDs bleiben zur Deduplizierung gespeichert.
-- Kein automatisches Backup, kein externer VPS-Watchdog. Für eine komplette Überwachung auch des VPS wäre eine unabhängige Überwachung nötig. Für geplante Abwesenheit ist noch keine Pausenfunktion implementiert.
+- Kein Backup der Einnahmehistorie oder des gesamten VPS, kein externer VPS-Watchdog. Für eine komplette Überwachung auch des VPS wäre eine unabhängige Überwachung nötig. Für geplante Abwesenheit ist noch keine Pausenfunktion implementiert.
 - Der Monitor ist eine Zusatzfunktion für einen experimentellen Erinnerungswecker, kein Nachweis der tatsächlichen Einnahme und kein Ersatz für eine unabhängige Erinnerung.
 
-Tests: im Repository `python3 -m unittest -v test_medclock test_monitor test_dashboard`. API, Worker-Logik, Outbox und Dashboard (Authentifizierung, Status-/Kalenderlogik, HTML-Escaping, read-only Datenzugriff) werden ohne externe Dienste getestet; Darstellung im Browser, Docker, TLS und reale Hardware/Push-Zustellung separat erproben.
+Tests: im Repository `python3 -m unittest -v test_backup test_medclock test_monitor test_dashboard`. API, Worker-Logik, Outbox und Dashboard (Authentifizierung, Status-/Kalenderlogik, HTML-Escaping, read-only Datenzugriff) werden ohne externe Dienste getestet; Darstellung im Browser, Docker, TLS und reale Hardware/Push-Zustellung separat erproben.

@@ -10,6 +10,7 @@ from datetime import datetime
 
 from flask import Flask, Response, abort, flash, redirect, render_template_string, request, send_file, session, url_for
 from medclock_store import Store, ZONE
+import medclock_backup_store as backups
 from medclock_calendar import month_payload
 from medclock_time import current_time_confirmed
 from medclock_network import wlan_network
@@ -40,7 +41,7 @@ button,.button{font:inherit;font-weight:700;min-height:44px;border:0;border-radi
 .legend{display:flex;gap:10px;flex-wrap:wrap;font-size:.85rem;margin:14px 0 20px}.legend span{padding:5px 8px;border-radius:4px}.day-detail h3{margin:12px 0}.event{border-radius:8px;padding:12px;margin:8px 0;background:#edf1f4;display:grid;grid-template-columns:72px 1fr;gap:8px}.event strong{overflow-wrap:anywhere}
 @media(max-width:540px){.fields{grid-template-columns:1fr}.item{flex-wrap:wrap}.actions{width:100%;justify-content:flex-end}main{padding:16px 12px}section{padding:16px}}
 </style></head><body><main>
-<header><h1>MedClock</h1><div class="actions"><a class="button secondary" href="{{ url_for('wifi_page') }}">WLAN</a><span class="badge">Lokales WLAN</span></div></header>
+<header><h1>MedClock</h1><div class="actions"><a class="button secondary" href="{{ url_for('wifi_page') }}">WLAN</a><a class="button secondary" href="{{ url_for('backup_page') }}">System</a><span class="badge">Lokales WLAN</span></div></header>
 {% if not time_ok %}<div class="warn">Uhrzeit noch nicht bestätigt. Warten Sie auf die Zeitsynchronisation.</div>{% endif %}
 {% for message in get_flashed_messages() %}<div class="warn">{{ message }}</div>{% endfor %}
 {% if removing %}
@@ -168,6 +169,51 @@ WIFI_PAGE = PAGE.split("</style></head>",1)[0] + """
 </main></body></html>"""
 
 
+BACKUP_PAGE = PAGE.split("</style></head>",1)[0] + """
+.backup-time{font-weight:700;font-variant-numeric:tabular-nums}.restore-list{margin:10px 0;padding-left:20px}
+</style>{% if busy %}<meta http-equiv="refresh" content="5">{% endif %}</head><body><main>
+<header><h1>System</h1><a class="button secondary" href="{{ url_for('index') }}">Zurück</a></header>
+{% for message in get_flashed_messages() %}<div class="warn">{{ message }}</div>{% endfor %}
+<section><h2>Automatische Sicherung</h2>
+{% if connected %}<span class="badge">VPS erreichbar</span>{% elif state.status=='inactive' %}<p class="warn">Backup-Dienst noch nicht verbunden.</p>
+{% else %}<p class="warn">VPS momentan nicht bestätigt erreichbar. Änderungen bleiben lokal gespeichert.</p>{% endif %}
+<p>Medikamentenplan, Alarmton und Lautstärke werden bei Änderungen automatisch auf dem VPS gesichert. Maximal fünf Versionen.</p>
+{% if state.pending %}<p class="warn">{{ state.pending }} Sicherung{{ 'en' if state.pending!=1 else '' }} warten auf Übertragung.</p>{% endif %}
+{% if state.catalog_at %}<p class="muted">Letzte VPS-Abfrage: {{ stamp(state.catalog_at) }}</p>{% endif %}
+<div class="actions"><form method="post" action="{{ url_for('backup_action') }}"><input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="op" value="manual"><button>Jetzt sichern</button></form>
+<a class="button secondary" href="{{ url_for('backup_page') }}">Aktualisieren</a></div>
+<p class="muted">Medikamentennamen werden unverschlüsselt auf deinem VPS gespeichert (Übertragung per HTTPS). Einnahmehistorie, WLAN-Zugangsdaten und Tokens werden nicht gesichert.</p></section>
+
+{% if restore %}
+<section><h2>Wiederherstellung</h2>
+{% if restore.state=='requested' %}<p>Die ausgewählte Sicherung wird vom VPS geladen. Der aktuelle Plan bleibt unverändert.</p>
+{% elif restore.state=='error' %}<p class="warn">{{ restore.message }}</p>
+{% elif restore.state=='ready' %}
+<p>Bitte den gesamten wiederherzustellenden Plan prüfen:</p>
+{% for row in restore.config.reminders %}
+<div class="item"><strong class="time">{{ row.hhmm }}</strong><div class="details"><strong>{{ row.name }}</strong><div class="muted">{{ 'Aktiv' if row.enabled else 'Inaktiv' }}</div></div></div>
+{% else %}<p class="warn">Diese Sicherung enthält keine Erinnerungen.</p>{% endfor %}
+<p>Alarmton: <strong>{{ tone_names[restore.config.tone] }}</strong> · Lautstärke: <strong>{{ restore.config.volume }} %</strong></p>
+<p class="warn">Der bestehende Medikamentenplan wird ersetzt. Bereits erstellte Erinnerungen und bestätigte Einnahmen bleiben unverändert.</p>
+{% if time_ok %}
+<form method="post" action="{{ url_for('backup_action') }}">
+<input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="op" value="apply"><input type="hidden" name="request_id" value="{{ restore.request_id }}">
+<label class="check"><input type="checkbox" name="confirm" required>Ich habe den Plan geprüft und möchte diese Einstellungen übernehmen.</label>
+<button class="danger">Einstellungen wiederherstellen</button></form>
+{% else %}<p class="warn">Wiederherstellung erst nach bestätigter Uhrzeit möglich.</p>{% endif %}
+{% endif %}
+<form style="margin-top:12px" method="post" action="{{ url_for('backup_action') }}"><input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="op" value="cancel"><input type="hidden" name="request_id" value="{{ restore.request_id }}"><button class="secondary">Abbrechen</button></form>
+</section>{% endif %}
+
+<section><h2>Letzte fünf Backups auf dem VPS</h2>
+{% for row in state.catalog %}<div class="item"><div class="details"><div class="backup-time">{{ stamp(row.received_at) }}{% if loop.first %} · Neueste{% endif %}</div><div class="muted">{{ kinds[row.kind] }} · Erstellt {{ stamp(row.created_at) }}</div></div>
+{% if not restore %}
+<form method="post" action="{{ url_for('backup_action') }}"><input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="op" value="preview"><input type="hidden" name="backup_id" value="{{ row.backup_id }}"><button class="secondary">Ansehen / Restore</button></form>
+{% endif %}</div>
+{% else %}<p class="muted">Noch keine Sicherung vom VPS bestätigt.</p>{% endfor %}
+</section></main></body></html>"""
+
+
 def create_app(store, address, network):
     app = Flask(__name__)
     app.secret_key = secrets.token_bytes(32)
@@ -267,6 +313,47 @@ def create_app(store, address, network):
         except ValueError:
             flash("Ungültige WLAN-Einstellung.")
         return redirect(url_for("wifi_page"))
+
+    @app.get("/system")
+    def backup_page():
+        if "csrf" not in session:
+            session["csrf"] = secrets.token_urlsafe(24)
+        state=backups.view(store)
+        restore=state["restore"]
+        connected=bool(state["status"]=="online" and state["catalog_at"] and time.time()-state["catalog_at"]<150)
+        busy=bool((state["pending"] or (restore and restore["state"]=="requested")) and
+                  not (restore and restore["state"]=="ready") and state["status"]!="inactive")
+        kinds={"initial":"Erstsicherung","plan":"Medikamentenplan","audio":"Ton / Lautstärke",
+               "manual":"Manuell","restore":"Wiederherstellung"}
+        def stamp(value):
+            return datetime.fromtimestamp(value,ZONE).strftime("%d.%m.%Y · %H:%M:%S")
+        return render_template_string(BACKUP_PAGE,csrf=session["csrf"],state=state,restore=restore,
+                                      connected=connected,busy=busy,time_ok=current_time_confirmed(),
+                                      kinds=kinds,stamp=stamp,tone_names=dict(TONE_OPTIONS))
+
+    @app.post("/system/backup")
+    def backup_action():
+        op=request.form.get("op","")
+        try:
+            if op=="manual":
+                backups.manual(store)
+                flash("Backup lokal gespeichert; wird automatisch übertragen.")
+            elif op=="preview":
+                backups.request_restore(store,request.form.get("backup_id",""))
+            elif op=="cancel":
+                backups.cancel_restore(store,request.form.get("request_id",""))
+            elif op=="apply":
+                if request.form.get("confirm")!="on":
+                    raise ValueError("Bitte Wiederherstellung ausdrücklich bestätigen.")
+                if not current_time_confirmed():
+                    raise ValueError("Bitte auf die Zeitsynchronisation warten.")
+                backups.apply_restore(store,request.form.get("request_id",""))
+                flash("Einstellungen wiederhergestellt. Einnahmehistorie bleibt unverändert.")
+            else:
+                abort(400)
+        except ValueError as exc:
+            flash(str(exc))
+        return redirect(url_for("backup_page"))
 
     @app.get("/sounds/<tone>.wav")
     def sound(tone):

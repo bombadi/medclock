@@ -11,6 +11,7 @@ import sqlite3
 import time
 from zoneinfo import ZoneInfo
 from medclock_calendar import day_status
+import medclock_backup_store as backups
 from medclock_tones import DEFAULT_TONE, DEFAULT_VOLUME, MIN_VOLUME, MAX_VOLUME, TONE_IDS, validate_volume
 
 ZONE = ZoneInfo("Europe/Zurich")
@@ -107,6 +108,7 @@ class Store:
                     BEGIN INSERT INTO monitor_outbox(day,hhmm,scheduled_at,status,resolved_at,snooze_until,confirmed_late)
                     VALUES(NEW.day,NEW.hhmm,NEW.scheduled_at,NEW.status,NEW.resolved_at,NEW.snooze_until,NEW.confirmed_late); END""")
             db.execute("INSERT OR IGNORE INTO audio_settings(id,tone,volume) VALUES(1,?,?)", (DEFAULT_TONE, DEFAULT_VOLUME))
+            backups.init(db)
 
     @contextmanager
     def connection(self):
@@ -131,7 +133,9 @@ class Store:
             raise ValueError("Unbekannter Alarmton.")
         validate_volume(volume)
         with self.connection() as db:
-            db.execute("UPDATE audio_settings SET tone=?,volume=? WHERE id=1", (tone, volume))
+            changed = db.execute("UPDATE audio_settings SET tone=?,volume=? WHERE id=1 AND (tone!=? OR volume!=?)", (tone, volume, tone, volume)).rowcount
+            if changed:
+                backups.record(db, "audio")
 
     def adjust_volume(self, delta):
         if not isinstance(delta, int):
@@ -141,6 +145,8 @@ class Store:
             row = db.execute("SELECT tone,volume FROM audio_settings WHERE id=1").fetchone()
             volume = max(MIN_VOLUME, min(MAX_VOLUME, row["volume"] + delta))
             db.execute("UPDATE audio_settings SET volume=? WHERE id=1", (volume,))
+            if volume != row["volume"]:
+                backups.record(db, "audio")
             return row["tone"], volume
 
     def reminders(self):
@@ -151,21 +157,27 @@ class Store:
         name, hhmm = validate_reminder(name, hhmm)
         now = time.time() if now is None else now
         with self.connection() as db:
+            db.execute("BEGIN IMMEDIATE")
             try:
                 if reminder_id is None:
                     db.execute("INSERT INTO reminders(name,hhmm,enabled,effective_from) VALUES(?,?,?,?)",
                                (name, hhmm, int(enabled), now))
                 else:
-                    result = db.execute("UPDATE reminders SET name=?,hhmm=?,enabled=?,effective_from=? WHERE id=?",
-                                        (name, hhmm, int(enabled), now, reminder_id))
-                    if result.rowcount != 1:
+                    old = db.execute("SELECT name,hhmm,enabled FROM reminders WHERE id=?", (reminder_id,)).fetchone()
+                    if old is None:
                         raise ValueError("Erinnerung nicht gefunden.")
+                    if tuple(old)==(name,hhmm,int(enabled)):
+                        return
+                    db.execute("UPDATE reminders SET name=?,hhmm=?,enabled=?,effective_from=? WHERE id=?",
+                               (name, hhmm, int(enabled), now, reminder_id))
+                backups.record(db, "plan")
             except sqlite3.IntegrityError as exc:
                 raise ValueError("Dieses Medikament ist zu dieser Uhrzeit bereits eingetragen.") from exc
 
     def delete(self, reminder_id):
         with self.connection() as db:
-            db.execute("DELETE FROM reminders WHERE id=?", (reminder_id,))
+            if db.execute("DELETE FROM reminders WHERE id=?", (reminder_id,)).rowcount:
+                backups.record(db, "plan")
             # Never alter an existing occurrence or acknowledgement snapshot.
 
     def expire(self, db, now):
