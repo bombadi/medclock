@@ -53,16 +53,43 @@ class MedClockUI:
             self.text(surface, now.strftime("%H:%M") if time_confirmed else "--:--",
                       (160, 76), 94)
             pygame.draw.line(surface, SECONDARY_BUTTON, (16, 116), (304, 116))
-            self.text(surface, "Keine Erinnerung", (160, 138), 27)
-            self.text(surface, "eingerichtet", (160, 159), 23, SECONDARY)
+            if state.storage_error:
+                self.text(surface, "Speicherfehler", (160, 138), 27, WARNING)
+                self.text(surface, "Erinnerungen prüfen!", (160, 159), 23, WARNING)
+            elif not time_confirmed:
+                self.text(surface, "Erinnerungen", (160, 138), 27, WARNING)
+                self.text(surface, "noch nicht aktiv", (160, 159), 23, WARNING)
+            elif state.missed_today:
+                self.text(surface, f"Heute verpasst: {state.missed_today}", (160, 138), 27, WARNING)
+                self.text(surface, f"Nächste: {state.next_label}" if state.next_label else "Keine weitere eingerichtet",
+                          (160, 159), 23, SECONDARY)
+            elif state.next_label:
+                self.text(surface, "Nächste Erinnerung", (160, 138), 23)
+                self.text(surface, state.next_label, (160, 160), 31, ACCENT)
+            else:
+                self.text(surface, "Keine Erinnerung", (160, 138), 27)
+                self.text(surface, "eingerichtet", (160, 159), 23, SECONDARY)
 
         elif state.screen == "menu":
             self.text(surface, "Menü", (160, 23), 40)
 
+        elif state.screen == "alarm":
+            header = f"Erinnerung {state.alarm.hhmm}"
+            if state.storage_error:
+                header = "Speicherfehler – erneut versuchen"
+            elif state.audio_failed:
+                header = f"{state.alarm.hhmm} – Tonfehler"
+            self.text(surface, header, (160, 18), 27, WARNING)
+            names = state.visible_names()
+            for i, name in enumerate(names):
+                self.text(surface, name, (160, 52 + i * 32), 31)
+            if state.page_count() > 1:
+                self.text(surface, f"{state.alarm_page + 1}/{state.page_count()}", (160, 103), 20, SECONDARY)
+
         elif state.screen == "test_alarm":
             self.text(surface, "TESTALARM", (160, 22), 27, WARNING)
             self.text(surface, "Medikamente", (160, 55), 40)
-            self.text(surface, "Nur eine Vorschau", (160, 86), 23, WARNING)
+            self.text(surface, "Tonfehler – USB prüfen" if state.audio_failed else "Nur ein Test", (160, 86), 23, WARNING)
 
         elif state.screen == "result":
             self.text(surface, state.result, (160, 43), 36, ACCENT)
