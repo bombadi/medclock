@@ -2,7 +2,7 @@
 
 Ein eigenständiger Medikamentenwecker mit Raspberry Pi Zero W, 2,8″ Adafruit PiTFT-Touchscreen und WLAN-basierter Zeitsynchronisation (NTP).
 
-**Projektstatus:** Hardware-Inbetriebnahme. Der kapazitive PiTFT-Treiber und das Touch-Eingabegerät wurden erkannt. Die direkte RGB565-Grafikausgabe auf dem Zielgerät wurde erfolgreich bestätigt (inklusive Orientierungsmarkierungen). Die eigentliche Wecker-Applikation ist noch nicht implementiert.
+**Projektstatus:** Hardware-Inbetriebnahme. Der kapazitive PiTFT-Treiber und das Touch-Eingabegerät wurden erkannt. RGB565-Grafikausgabe und interaktiver Touch-Test inklusive Koordinatentransformation wurden auf dem Zielgerät erfolgreich bestätigt. Die eigentliche Wecker-Applikation ist noch nicht implementiert.
 
 ## Ziel
 
@@ -214,7 +214,7 @@ sudo /usr/bin/python3 display_test.py
 
 Bei einem bestehenden Checkout statt `git clone` einfach `git pull` ausführen. Der Test endet standardmässig nach 30 Sekunden (oder per Ctrl+C). Mit `--seconds 0` läuft er bis zum Abbruch.
 
-Das Programm ist erst ein visueller Hardwaretest, keine Alarm-Applikation. Der Anwender hat die erfolgreiche Darstellung inklusive Eckmarkierungen auf der Zielhardware bestätigt. Die Touch-Events wurden inzwischen ebenfalls mit `evtest` empfangen. Die grafische Touch-Zuordnung wird mit dem folgenden Test überprüft.
+Das Programm ist erst ein visueller Hardwaretest, keine Alarm-Applikation. Der Anwender hat die erfolgreiche Darstellung inklusive Eckmarkierungen auf der Zielhardware bestätigt. Die Touch-Events wurden inzwischen ebenfalls mit `evtest` empfangen. Die grafische Touch-Zuordnung wurde mit dem folgenden Test auf dem Zielgerät erfolgreich bestätigt.
 
 ### 10. Interaktiver Touch-Test
 
@@ -229,7 +229,7 @@ sudo /usr/bin/python3 touch_test.py
 
 Auf dem Display nacheinander die vier Eckfelder (OL, OR, UL, UR) und MITTE berühren. Ein Treffer färbt das Feld grün, zeigt die aktuellen Roh- und Displaykoordinaten und schreibt den Treffer ins Terminal. Der Test endet mit Ctrl+C. Die EP0110M09-Schnittstelle wird automatisch gesucht; alternativ kann das Gerät mit `--input /dev/input/event0` ausgewählt werden.
 
-Die Transformation wurde mit den gemeldeten Rohwerten rechnerisch geprüft; die tatsächliche Trefferzuordnung auf dem Pi muss noch bestätigt werden.
+Die Transformation wurde mit den gemeldeten Rohwerten rechnerisch sowie auf dem Pi durch den Anwender praktisch bestätigt. Der interaktive Touch-Test funktioniert einwandfrei.
 
 ## Phase 2: WLAN und NTP (geplant)
 
@@ -286,7 +286,7 @@ Erfasste Bestätigungen sind Benutzerangaben und kein Nachweis der tatsächliche
 - [x] Touch-Eingabegerät erkannt
 - [x] Touch-Rohereignisse (ABS_X, ABS_Y, BTN_TOUCH) empfangen
 - [x] Interaktiver Touch-Test mit Landscape-Transformation erstellt
-- [ ] Touch-Zuordnung auf dem Zielgerät bestätigen und ggf. kalibrieren
+- [x] Touch-Zuordnung auf dem Zielgerät bestätigt
 - [x] Pygame-Grafiktest erstellt
 - [x] Pygame-Grafiktest auf Zielhardware erfolgreich ausgeführt
 - [ ] NTP integrieren und Verhalten nach Neustart und Netzverlust prüfen
