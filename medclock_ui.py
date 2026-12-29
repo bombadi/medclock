@@ -48,7 +48,7 @@ class MedClockUI:
 
         if state.screen == "home":
             date = f"{DAYS[now.weekday()]}, {now:%d.%m.%Y}" if time_confirmed else "Zeit nicht bestätigt"
-            self.text(surface, date, (160, 20), 23, SECONDARY if time_confirmed else WARNING)
+            self.text(surface, date, (160, 20), 31 if time_confirmed else 23,\n                      SECONDARY if time_confirmed else WARNING)
             self.text(surface, now.strftime("%H:%M") if time_confirmed else "--:--",
                       (160, 76), 94)
             pygame.draw.line(surface, SECONDARY_BUTTON, (16, 116), (304, 116))
