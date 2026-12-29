@@ -278,7 +278,7 @@ sudo /usr/bin/python3 medclock.py
 
 Bei abweichender Tasterbelegung z.B. `sudo /usr/bin/python3 medclock.py --ip-button 23` ausführen. `--no-ip-button` deaktiviert die Hardwaretaste. Standardinterface für die IP-Abfrage ist `wlan0`, alternativ `--network-interface <interface>`.
 
-Die IP wird lokal ermittelt; bei fehlender WLAN-IP wird dies angezeigt. Der Webserver ist noch nicht implementiert. Programmsyntax, IP-Abfrage (simuliert), GPIO-Event-Verarbeitung, Zehn-Sekunden-Timer, manuelles Schliessen und Alarm-Priorität wurden geprüft; der physische Taster muss auf dem Pi bestätigt werden.
+Die IP wird lokal ermittelt; bei fehlender WLAN-IP wird dies angezeigt. Der Webserver ist noch nicht implementiert. Programmsyntax, IP-Abfrage (simuliert), GPIO-Event-Verarbeitung, Zehn-Sekunden-Timer, manuelles Schliessen und Alarm-Priorität wurden geprüft; der physische Taster wurde auf dem Pi erfolgreich bestätigt.
 
 ## Phase 2: WLAN und NTP (geplant)
 
@@ -359,7 +359,7 @@ Erfasste Bestätigungen sind Benutzerangaben und kein Nachweis der tatsächliche
 - [x] V0.1 GUI-Prototyp mit Uhr, Menü, Testalarm und Zeitstatus implementieren
 - [x] V0.1 GUI-Prototyp auf dem Pi verifiziert
 - [x] Temporäre IP-Ansicht per Hardwaretaste implementiert
-- [ ] Physische IP-Taste auf dem Pi verifizieren
+- [x] Physische IP-Taste auf dem Pi verifiziert
 - [ ] Echte Alarmplanung, Signalton, Erinnerungsverwaltung und persistente Bestätigungen implementieren
 - [ ] Neustart, Stromausfall, verpasste Alarme und Zeitumstellungen testen
 - [ ] WLAN-Wiederverbindung und Verhalten bei Internet-Ausfall verifizieren
