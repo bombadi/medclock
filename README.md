@@ -201,7 +201,7 @@ Das passende Touchscreen-Gerät auswählen und mehrere Ecken des Displays berüh
 sudo apt install -y python3-pygame python3-evdev
 ```
 
-Der erste Grafiktest befindet sich in [`display_test.py`](display_test.py). Er rendert eine Pygame-Software-Surface in RGB565 direkt auf den Framebuffer. Er setzt weder X11 noch Wayland noch einen SDL-Videotreiber voraus. Er zeigt eine laufende Uhr, drei RGB-Farbbalken und vier Orientierungsmarkierungen. Touch-Koordinaten werden separat mit `evtest` überprüft.
+Der erste Grafiktest befindet sich in [`display_test.py`](display_test.py). Er rendert eine Pygame-Software-Surface in RGB565 direkt auf den Framebuffer. Er setzt weder X11 noch Wayland noch einen SDL-Videotreiber voraus. Er zeigt eine laufende Uhr, drei RGB-Farbbalken und vier Orientierungsmarkierungen. Touch-Koordinaten werden zusätzlich mit [`touch_test.py`](touch_test.py) überprüft.
 
 ```bash
 # Wenn noch nicht vorhanden:
@@ -214,7 +214,22 @@ sudo /usr/bin/python3 display_test.py
 
 Bei einem bestehenden Checkout statt `git clone` einfach `git pull` ausführen. Der Test endet standardmässig nach 30 Sekunden (oder per Ctrl+C). Mit `--seconds 0` läuft er bis zum Abbruch.
 
-Das Programm ist erst ein visueller Hardwaretest, keine Alarm-Applikation. Der Anwender hat die erfolgreiche Darstellung inklusive Eckmarkierungen auf der Zielhardware bestätigt. Die Touch-Koordinaten sind separat zu prüfen.
+Das Programm ist erst ein visueller Hardwaretest, keine Alarm-Applikation. Der Anwender hat die erfolgreiche Darstellung inklusive Eckmarkierungen auf der Zielhardware bestätigt. Die Touch-Events wurden inzwischen ebenfalls mit `evtest` empfangen. Die grafische Touch-Zuordnung wird mit dem folgenden Test überprüft.
+
+### 10. Interaktiver Touch-Test
+
+Die empfangenen Rohdaten liegen im Hochformat (ungefähr X=0…239, Y=0…319). Für die aktuell eingestellte Displayrotation werden die Achsen getauscht und die horizontale Richtung invertiert. Bei diesen nominellen Bereichen entspricht das `screen_x = 319 - raw_y`, `screen_y = raw_x`. Das Testprogramm skaliert die Achsen anhand der vom Linux-Eingabegerät gemeldeten Minimal-/Maximalwerte.
+
+```bash
+cd ~/medclock
+git pull
+sudo apt install -y python3-evdev
+sudo /usr/bin/python3 touch_test.py
+```
+
+Auf dem Display nacheinander die vier Eckfelder (OL, OR, UL, UR) und MITTE berühren. Ein Treffer färbt das Feld grün, zeigt die aktuellen Roh- und Displaykoordinaten und schreibt den Treffer ins Terminal. Der Test endet mit Ctrl+C. Die EP0110M09-Schnittstelle wird automatisch gesucht; alternativ kann das Gerät mit `--input /dev/input/event0` ausgewählt werden.
+
+Die Transformation wurde mit den gemeldeten Rohwerten rechnerisch geprüft; die tatsächliche Trefferzuordnung auf dem Pi muss noch bestätigt werden.
 
 ## Phase 2: WLAN und NTP (geplant)
 
@@ -269,7 +284,9 @@ Erfasste Bestätigungen sind Benutzerangaben und kein Nachweis der tatsächliche
 - [x] Kapazitive PiTFT-Variante und Framebuffer identifizieren
 - [x] PiTFT-Treiber installiert und Framebuffer erkannt
 - [x] Touch-Eingabegerät erkannt
-- [ ] Touch-Koordinaten testen und ggf. kalibrieren
+- [x] Touch-Rohereignisse (ABS_X, ABS_Y, BTN_TOUCH) empfangen
+- [x] Interaktiver Touch-Test mit Landscape-Transformation erstellt
+- [ ] Touch-Zuordnung auf dem Zielgerät bestätigen und ggf. kalibrieren
 - [x] Pygame-Grafiktest erstellt
 - [x] Pygame-Grafiktest auf Zielhardware erfolgreich ausgeführt
 - [ ] NTP integrieren und Verhalten nach Neustart und Netzverlust prüfen
