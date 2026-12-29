@@ -21,7 +21,7 @@ DAYS = ("MO", "DI", "MI", "DO", "FR", "SA", "SO")
 class MedClockUI:
     def __init__(self):
         self.fonts = {}
-        for size in (20, 23, 27, 31, 36, 40, 94):
+        for size in (20, 23, 27, 31, 36, 40, 94, 110):
             self.fonts[size] = pygame.font.Font(None, size)
 
     def text(self, surface, value, center, size, color=TEXT, max_width=None):
@@ -101,24 +101,29 @@ class MedClockUI:
                 self.text(surface, date_label, (160, 20), 31 if time_confirmed else 23,
                           SECONDARY if time_confirmed else WARNING, 252)
             self.network_icons(surface, state.wifi_level, state.internet)
+            # The normal clock uses the space freed by the physical menu.
+            # Keep the compact layout only if the GPIO menu is unavailable.
+            large = state.menu_button_available
             self.text(surface, now.strftime("%H:%M") if time_confirmed else "--:--",
-                      (160, 76), 94)
-            pygame.draw.line(surface, SECONDARY_BUTTON, (16, 116), (304, 116))
+                      (160, 86 if large else 76), 110 if large else 94)
+            divider = 137 if large else 116
+            pygame.draw.line(surface, SECONDARY_BUTTON, (16, divider), (304, divider))
+            label_y, detail_y = (169, 201) if large else (138, 159)
             if state.storage_error:
-                self.text(surface, "Speicherfehler", (160, 138), 27, WARNING)
-                self.text(surface, "Erinnerungen prüfen!", (160, 159), 23, WARNING)
+                self.text(surface, "Speicherfehler", (160, label_y), 31 if large else 27, WARNING)
+                self.text(surface, "Erinnerungen prüfen!", (160, detail_y), 27 if large else 23, WARNING)
             elif not time_confirmed:
-                self.text(surface, "Erinnerungen", (160, 138), 27, WARNING)
-                self.text(surface, "noch nicht aktiv", (160, 159), 23, WARNING)
+                self.text(surface, "Erinnerungen", (160, label_y), 31 if large else 27, WARNING)
+                self.text(surface, "noch nicht aktiv", (160, detail_y), 27 if large else 23, WARNING)
             elif state.missed_today:
-                # The warning is now a large touch button, drawn below.
+                # Only the missed-reminder action remains on the normal clock.
                 pass
             elif state.next_label:
-                self.text(surface, "Nächste Erinnerung", (160, 138), 23)
-                self.text(surface, state.next_label, (160, 160), 31, ACCENT)
+                self.text(surface, "Nächste Erinnerung", (160, label_y), 27 if large else 23)
+                self.text(surface, state.next_label, (160, detail_y), 40 if large else 31, ACCENT)
             else:
-                self.text(surface, "Keine Erinnerung", (160, 138), 27)
-                self.text(surface, "eingerichtet", (160, 159), 23, SECONDARY)
+                self.text(surface, "Keine Erinnerung", (160, label_y), 31 if large else 27)
+                self.text(surface, "eingerichtet", (160, detail_y), 27 if large else 23, SECONDARY)
 
         elif state.screen == "menu":
             self.text(surface, f"Lautstärke {state.volume} %" if volume_feedback else "Menü", (160, 23), 27 if volume_feedback else 40)

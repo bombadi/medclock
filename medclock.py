@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""MedClock V0.7 — on-device reminder and alarm prototype."""
+"""MedClock V0.7.1 — on-device reminder and alarm prototype."""
 
 import argparse
 from datetime import datetime, date, timedelta
@@ -11,8 +11,8 @@ import subprocess
 import time
 
 from display_test import framebuffer_stride, frame_bytes, write_frame, pygame
-from medclock_state import AppState
-from medclock_network import IPButton, HoldButton, local_ipv4, NetworkStatus
+from medclock_state import AppState, MENU_SCREENS
+from medclock_network import IPButton, NetworkButton, local_ipv4, NetworkStatus
 from medclock_wifi import WifiClient
 from medclock_store import Store, data_dir, ZONE
 from medclock_audio import AlarmAudio
@@ -120,6 +120,8 @@ class TouchController:
                     target = self.state.button_at(point)
                     if self.down and not self.was_down:
                         self.pressed = target
+                        if target is not None:
+                            self.state.menu_activity(time.monotonic())
                         changed = True
                     elif self.down and self.was_down:
                         if self.pressed is not None and target != self.pressed:
@@ -156,20 +158,22 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--device", default="/dev/fb1")
     parser.add_argument("--input", help="Touch event device (auto-detected by default)")
-    parser.add_argument("--ip-button", type=int, default=22, help="BCM GPIO number for the IP button")
-    parser.add_argument("--no-ip-button", action="store_true", help="Disable the physical IP button")
+    parser.add_argument("--ip-button", type=int, default=22, help="BCM GPIO of button 3 (short: IP, hold: WLAN recovery)")
+    parser.add_argument("--no-ip-button", action="store_true", help="Disable physical IP and WLAN recovery button")
     parser.add_argument("--volume-up-button", type=int, default=27, help="BCM GPIO of button 1 (louder)")
     parser.add_argument("--volume-down-button", type=int, default=23, help="BCM GPIO of button 2 (quieter)")
     parser.add_argument("--no-volume-buttons", action="store_true", help="Disable physical volume buttons")
-    parser.add_argument("--setup-button", type=int, default=18, help="BCM GPIO of button 4 (hold 3 seconds)")
-    parser.add_argument("--no-setup-button", action="store_true", help="Disable the WLAN setup button")
+    parser.add_argument("--menu-button", "--setup-button", dest="menu_button", type=int, default=18,
+                        help="BCM GPIO of button 4 (menu)")
+    parser.add_argument("--no-menu-button", "--no-setup-button", dest="no_menu_button", action="store_true",
+                        help="Use touchscreen menu fallback instead of physical button 4")
     parser.add_argument("--network-interface", default="wlan0", help="Network interface for the IP view")
     parser.add_argument("--audio-device", default="plughw:CARD=Device,DEV=0", help="ALSA playback device")
     parser.add_argument("--preview-dir", type=Path, help="Save UI PNGs instead of opening hardware")
     args = parser.parse_args()
     pins = ([] if args.no_ip_button else [args.ip_button]) + ([] if args.no_volume_buttons else [args.volume_up_button, args.volume_down_button])
-    if not args.no_setup_button:
-        pins.append(args.setup_button)
+    if not args.no_menu_button:
+        pins.append(args.menu_button)
     if not args.preview_dir and len(set(pins)) != len(pins):
         parser.error("Alle Taster müssen unterschiedliche GPIOs verwenden.")
     if not args.preview_dir and os.geteuid() == 0:
@@ -184,7 +188,7 @@ def main():
     pygame.font.init()
     touch = None
     ip_button = None
-    setup_button = None
+    menu_button = None
     wifi_client = None
     volume_buttons = []
     audio = None
@@ -206,16 +210,17 @@ def main():
         controller = TouchController(touch, state)
         wifi_client = WifiClient()
         next_wifi_status = 0.0
-        if not args.no_setup_button:
+        if not args.no_menu_button:
             try:
-                setup_button = HoldButton(args.setup_button)
-                print(f"WLAN setup button: BCM GPIO {args.setup_button}",flush=True)
+                menu_button = IPButton(args.menu_button)
+                print(f"Menü-Taster: BCM GPIO {args.menu_button}",flush=True)
             except Exception:
-                print("WARNING: WLAN-Einrichtungstaster nicht verfügbar.",flush=True)
+                print("WARNING: Menü-Taster nicht verfügbar; Touch-Menü als Ersatz.",flush=True)
+        state.menu_button_available = menu_button is not None
         if not args.no_ip_button:
             try:
-                ip_button = IPButton(args.ip_button)
-                print(f"IP button: BCM GPIO {args.ip_button}")
+                ip_button = NetworkButton(args.ip_button)
+                print(f"Netzwerk-Taster: BCM GPIO {args.ip_button} (IP / WLAN)",flush=True)
             except Exception as exc:
                 # The clock and touch UI must still work if a GPIO is unavailable.
                 print(f"WARNING: IP button unavailable: {exc}", flush=True)
@@ -227,7 +232,7 @@ def main():
                     print(f"Lautstärke {delta:+}%: BCM GPIO {pin}", flush=True)
                 except Exception as exc:
                     print(f"WARNING: Volume button GPIO {pin} unavailable: {exc}", flush=True)
-        print(f"MedClock V0.7: {args.device}, {touch.name}")
+        print(f"MedClock V0.7.1: {args.device}, {touch.name}")
         print("Experimental reminder prototype. Ctrl+C ends the program.")
         try:
             store = Store()
@@ -360,11 +365,25 @@ def main():
                     except (OSError, sqlite3.Error, ValueError) as exc:
                         state.storage_error = True
                         print(f"WARNING: Reminder storage unavailable: {exc}", flush=True)
-            if setup_button is not None:
-                while setup_button.consume_press():
-                    if state.open_wifi_dialog():
+            if menu_button is not None:
+                while menu_button.consume_press():
+                    if state.toggle_menu(time.monotonic()):
                         controller.pressed=None
-                        next_wifi_status=0
+            if ip_button is not None:
+                while True:
+                    gesture=ip_button.consume_press()
+                    if not gesture:
+                        break
+                    if gesture=="hold":
+                        if state.open_wifi_dialog():
+                            controller.pressed=None
+                            next_wifi_status=0
+                    elif gesture=="short":
+                        address=local_ipv4(args.network_interface) if state.screen in MENU_SCREENS | {"home"} and state.alarm is None else ""
+                        if state.toggle_ip(time.monotonic(),address):
+                            controller.pressed=None
+            if state.expire_menu(time.monotonic()):
+                controller.pressed=None
             # WLAN work is performed by an optional, isolated broker and a
             # client worker thread. Never wait for scans or pairing here.
             while True:
@@ -395,15 +414,6 @@ def main():
             tick = time.monotonic()
             if state.expire_ip(tick):
                 controller.pressed = None
-            if ip_button is not None:
-                while ip_button.consume_press():
-                    # Do not hide an active alarm, even in this UI prototype.
-                    if state.screen in ("home", "menu", "time_status"):
-                        address = local_ipv4(args.network_interface)
-                    else:
-                        address = ""
-                    if state.toggle_ip(time.monotonic(), address):
-                        controller.pressed = None
             tick = time.monotonic()
             now = datetime.now(ZONE)
             ip_seconds = state.ip_seconds_left(tick)
@@ -446,8 +456,8 @@ def main():
             audio.stop()
         if wifi_client is not None:
             wifi_client.close()
-        if setup_button is not None:
-            setup_button.close()
+        if menu_button is not None:
+            menu_button.close()
         if ip_button is not None:
             ip_button.close()
         for button, _delta in volume_buttons:

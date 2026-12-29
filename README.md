@@ -2,9 +2,9 @@
 
 Ein eigenständiger Medikamentenwecker mit Raspberry Pi Zero W, 2,8″ Adafruit PiTFT-Touchscreen und WLAN-basierter Zeitsynchronisation (NTP).
 
-**Projektstatus:** V0.7 – automatische Konfigurationssicherungen zum VPS, fünf Versionen und lokale Wiederherstellung. WLAN-Wiederherstellung wie V0.6.1. Hardware-Watchdog bleibt deaktiviert. End-to-End-Tests auf Pi und VPS ausstehend.
+**Projektstatus:** V0.7.1 – Hauptbildschirm ohne Menü-Schaltfläche, Taster 3 für Netzwerk, Taster 4 für Menü mit 10 Sekunden Inaktivität. Automatische Konfigurationssicherungen wie V0.7. Hardware-Watchdog bleibt deaktiviert. End-to-End-Tests auf Pi und VPS ausstehend.
 
-**Aktuelle Installation:** siehe [V0.4 – Betriebssicherheit](#v04--betriebssicherheit). **Update bei bereits eingerichteten Diensten:** siehe [V0.7 – automatische Backups](#v07--automatische-backups). Optional: [Monitor einrichten und Dashboard aktivieren](monitor/README.md).
+**Aktuelle Installation:** siehe [V0.4 – Betriebssicherheit](#v04--betriebssicherheit). **Update bei bereits eingerichteten Diensten:** siehe [V0.7.1 – Taster und Menü](#v071--taster-und-menü) und bei noch nicht installiertem Backup [V0.7 – automatische Backups](#v07--automatische-backups). Optional: [Monitor einrichten und Dashboard aktivieren](monitor/README.md).
 
 ## Ziel
 
@@ -295,7 +295,7 @@ timedatectl status
 Zielzustand: `System clock synchronized: yes` und `NTP service: active`.
 
 - Automatische Verbindung mit dem gespeicherten WLAN
-- WLAN-Auswahl und Bildschirmtastatur bei fehlender WLAN-Verbindung über Taster 4 (3 Sekunden halten); keine WPS-Auswahl und kein zusätzlicher Freigabedialog
+- WLAN-Auswahl und Bildschirmtastatur bei fehlender WLAN-Verbindung über Taster 3 (3 Sekunden halten, ab V0.7.1); keine WPS-Auswahl und kein zusätzlicher Freigabedialog
 - Alternative: manuelle WLAN-Konfiguration
 - Der Pi Zero W benötigt ein 2,4-GHz-Netz
 - Alarmsteuerung erst bei gültiger Uhrzeit freigeben
@@ -350,6 +350,32 @@ sudo systemctl restart medclock medclock-web
 ```
 
 Kein Neustart nötig; keine Änderung am Hardware-Watchdog. 20 automatisierte Tests, inklusive Tagesablauf, Mitternacht mit Schlummerfunktion, Gruppierung, Kalenderfarben, Navigation und Signalauswertung; die tatsächliche Darstellung und Netzwerkprüfung müssen auf dem Gerät getestet werden. Das Jinja-Webtemplate wurde mit Beispieldaten gerendert, der Flask-/Waitress-End-to-End-Test steht noch aus.
+
+## V0.7.1 – Taster und Menü
+
+| Taster (links nach rechts) | Aktion | BCM GPIO |
+| --- | --- | --- |
+| 1 | Lauter | 27 |
+| 2 | Leiser | 23 |
+| 3 kurz | IP-Adresse für 10 Sekunden anzeigen / schliessen | 22 |
+| 3 3 Sekunden halten | WLAN-Einrichtung nur ohne bestehendes WLAN | 22 |
+| 4 | Menü öffnen / zur Uhr zurück | 18 (Belegung am Gerät prüfen) |
+
+Ein langer Druck auf Taster 3 löst **keine** IP-Anzeige aus. Bei aktiviertem WLAN bleibt der lange Druck ohne Funktion (ein fehlendes Internet allein reicht nicht). Die Menü-Schaltfläche auf dem normalen Grundbildschirm entfällt; Zeit und Erinnerungsstatus werden grösser dargestellt. Die Schaltfläche für verpasste Erinnerungen bleibt erhalten. Nach zehn Sekunden ohne Bedienung verlassen das Menü und seine Unterseiten automatisch die Ansicht. Jeder gültige Tastendruck bzw. Touch-Vorgang setzt die Frist neu. Echte Alarm- und Nachbestätigungsdialoge sowie die WLAN-Einrichtung werden nicht durch den Menü-Timer beendet. Ein Testalarm endet hingegen mit der Rückkehr zur Uhr.
+
+GPIO 18 ist die bisherige Startbelegung von Taster 4. Falls dieser GPIO nicht geöffnet werden kann, erscheint ausnahmsweise ein Touch-Menüknopf, damit die Bedienung weiterhin möglich ist. Mit `--menu-button BCM_NUMMER` kann die Belegung angepasst werden; `--no-menu-button` aktiviert bewusst den Touch-Ersatz. Die bisherigen CLI-Argumente `--setup-button` und `--no-setup-button` sind als Aliasse für die physische vierte Taste erhalten; Taster 3 wird weiterhin durch `--ip-button` konfiguriert.
+
+Update von **bereits installiertem V0.7** auf dem Pi (kein VPS-Update):
+
+```bash
+cd ~/medclock
+git pull --ff-only
+python3 -m unittest -v test_backup test_wifi test_medclock test_monitor test_dashboard
+sudo systemctl restart medclock.service
+sudo systemctl try-restart medclock-monitor.service
+```
+
+Falls V0.7 noch nicht eingerichtet ist, zuerst die VPS-/Pi-Aktualisierung im nächsten Abschnitt durchführen. Am Pi kurze und lange Betätigung von Taster 3, Taster 4, Timeout mit erneuter Eingabe sowie Alarmvorrang prüfen.
 
 ## V0.7 – automatische Backups
 
@@ -414,12 +440,12 @@ Der Installer richtet einen **lokalen Unix-Socket** und einen separat isolierten
 
 ### TFT
 
-- Taster 4 (Standard BCM GPIO 18, 3 Sekunden halten) öffnet bei **fehlender WLAN-Verbindung** direkt die WLAN-Suche mit anschliessender Netzwerkauswahl. Bei bestehendem WLAN, auch wenn nur das Internet ausgefallen ist, bleibt die Taste ohne Wirkung. Keine zusätzliche Freigabe und kein WLAN-Punkt im normalen Menü.
+- Seit V0.7.1: Taster 3 (BCM GPIO 22, 3 Sekunden halten) öffnet bei **fehlender WLAN-Verbindung** direkt die WLAN-Suche mit anschliessender Netzwerkauswahl. Bei bestehendem WLAN, auch wenn nur das Internet ausgefallen ist, bleibt der lange Tastendruck ohne Wirkung. Keine zusätzliche Freigabe und kein WLAN-Punkt im normalen Menü.
 - Neues WPA2-/WPA3-Personal-Netz auswählen, Passwort auf der Bildschirmtastatur eingeben und mit OK verbinden. Bei einem sichtbaren gespeicherten WLAN werden zunächst die vorhandenen Zugangsdaten versucht; schlägt das fehl, wird die Passworteingabe angeboten. Das alte Passwort bleibt bei fehlgeschlagener Passwortkorrektur erhalten, sofern NetworkManager es bereitstellt. Die neue Verbindung wird erst nach erfolgreicher IPv4-Verbindung dauerhaft gespeichert.
 - Tastatur: Klein-/Grossbuchstaben, Zahlen, ASCII-Sonderzeichen und Leerzeichen; Nicht-ASCII-Passwörter gegebenenfalls im lokalen Webinterface eingeben. Passwort standardmässig verdeckt; optional anzeigen.
 - Erfolgreiche Wiederverbindung führt automatisch zurück zur Uhr. "Zur Uhr" bricht den Dialog ab, ein bereits gestarteter Netzwerkvorgang kann im Hintergrund weiterlaufen. Ein echter Alarm hat stets Vorrang und verwirft noch nicht übermittelte Passworteingaben.
 - Kein WPS-Dialog. Gespeicherte WLANs werden weiterhin von NetworkManager automatisch verwendet.
-- GPIO 18 kann je nach PiTFT-Backlight-Konfiguration belegt sein. Tatsächliche Belegung von Taster 4 am Gerät prüfen; bei Bedarf CLI-Option `--setup-button BCM_NUMMER`.
+- Taster 3 nutzt BCM GPIO 22 (`--ip-button BCM_NUMMER`). Die IP-Anzeige erscheint bei kurzem Druck.
 - Beim Wechsel versucht NetworkManager bei Fehlschlag mittels Checkpoint die bisherige Verbindung wiederherzustellen. Bei erfolgreichem Wechsel kann sich die IP ändern: Taster 3 zeigt die neue Adresse.
 
 ### Im lokalen Webinterface
@@ -430,10 +456,10 @@ Das Webinterface bleibt ohne Login, auf das lokale WLAN beschränkt und CSRF-ges
 
 ### Test
 
-1. Bei verbundenem WLAN Taster 4 drei Sekunden drücken: Die Uhr bleibt unverändert. Im Webinterface WLAN direkt öffnen und Profile prüfen.
+1. Bei verbundenem WLAN Taster 3 drei Sekunden drücken: Die Uhr bleibt unverändert. Im Webinterface WLAN direkt öffnen und Profile prüfen.
 2. In der Webverwaltung optional ein zweites Test-WLAN speichern und automatische Wiederverbindung prüfen. Das bisherige Profil nicht löschen.
 3. Für den Offline-Test alle bekannten erreichbaren Access Points vorübergehend ausschalten; dabei wird SSH unterbrochen. WLAN nicht per `nmcli radio wifi off` deaktivieren, da der Pi sonst nicht suchen kann.
-4. Taster 4 drei Sekunden halten: verfügbare WLANs erscheinen. Einen neuen Test-Access-Point auswählen, Passwort eingeben, verbinden. Uhr erscheint nach erfolgreicher Wiederverbindung. Taster 3 zeigt die aktuelle IP.
+4. Taster 3 drei Sekunden halten: verfügbare WLANs erscheinen. Einen neuen Test-Access-Point auswählen, Passwort eingeben, verbinden. Uhr erscheint nach erfolgreicher Wiederverbindung. Taster 3 zeigt die aktuelle IP.
 5. Optional falsches Passwort testen: die Eingabe soll erneut angeboten werden; Alarme haben Vorrang. Das bisherige Profil muss erhalten bleiben.
 
 Automatische Tests: offline-only TFT, direkt zugängliche LAN-Webverwaltung, CSRF, Geheimnisse nicht im Status, Checkpoint-Rollback, Alarmvorrang und Tastatur. Unix-Socket- und Flask-Integrationstest bei verfügbarer Laufzeit; tatsächliche WLAN-, GPIO- und TFT-Funktion am Pi testen.
@@ -602,8 +628,9 @@ V0.4 wurde mit zehn automatisierten Tests, Python-Syntaxprüfung, Bash-Syntaxpr�
 
 - **V0.4** Betriebssicherheit und lokale Watchdogs.
 - **V0.5 / V0.5.1** MedClock Monitor auf Infomaniak: HTTPS-Keepalive, Bestätigungsereignisse, Push-Benachrichtigungen und passwortgeschütztes Nur-Lese-Dashboard.
-- **V0.6.1** WLAN-Recovery nur bei fehlendem WLAN (Taster 4), manuelle Bildschirmtastatur und direkt im LAN verwaltbare WLAN-Profile. Kein Hotspot nötig für die manuelle TFT-Einrichtung.
+- **V0.6.1** WLAN-Recovery nur bei fehlendem WLAN (damals Taster 4, seit V0.7.1 Taster 3), manuelle Bildschirmtastatur und direkt im LAN verwaltbare WLAN-Profile. Kein Hotspot nötig für die manuelle TFT-Einrichtung.
 - **V0.7** automatische Konfigurationsbackups (letzte fünf auf dem VPS), Vorschau und lokal bestätigter Restore; manueller Backup-Knopf.
+- **V0.7.1** Netzwerkfunktionen auf Taster 3, physisches Menü auf Taster 4, automatischer Menü-Timeout und grössere Uhr.
 - **V1.0** Dauertest und Fehlersimulation. Keine Batterie, kein Nachtmodus.
 
 ## V0.3: Zehn Alarmtöne und Lautstärke
@@ -631,8 +658,8 @@ Die physischen Taster in der beim Anwender verwendeten Einbaulage:
 | --- | --- | --- |
 | 1 | Lauter (+10 Prozentpunkte) | 27 |
 | 2 | Leiser (−10 Prozentpunkte) | 23 |
-| 3 | IP-Adresse für 10 Sekunden anzeigen | 22 (bestätigt) |
-| 4 | Geplant (V0.5): WLAN-Einrichtung nach langem Tastendruck und Bestätigung | — |
+| 3 | Kurz: IP 10 Sekunden; lang (3 s): WLAN-Einrichtung ohne Verbindung | 22 (bestätigt) |
+| 4 | Menü öffnen/schliessen, 10 s Inaktivität | 18 (zu prüfen) |
 
 GPIO 22 für Taster 3 wurde am Gerät bestätigt. Der Anwender bestätigte die Änderung der gespeicherten Lautstärke über die physischen Taster in 10-Prozentpunkt-Schritten. Bei abweichender Belegung können die Pins mit `--volume-up-button <GPIO>` und `--volume-down-button <GPIO>` geändert werden. `--no-volume-buttons` deaktiviert beide. Seit V0.4.2 wird die Lautstärke auch bei verpassten Erinnerungen für drei Sekunden auf der Uhr bzw. beim laufenden Alarm angezeigt, direkt gespeichert und im Ruhezustand kurz vorgespielt. Ein aktiver Alarm wird durch die Taster nicht beendet.
 
@@ -734,7 +761,7 @@ V0.2 ist ein Entwicklungsstand und noch kein zuverlässig validierter Medikament
 | Tagesübersicht | Geplante, bestätigte und verpasste Erinnerungen |
 | Einstellungen | Gerätestatus am Touchscreen; Medikamentennamen, Alarmzeiten und weitere Einstellungen hauptsächlich über das Webinterface |
 
-Designziel: minimalistisch und besonders seniorenfreundlich. Eine klare, kontrastreiche Oberfläche mit grossen Touch-Zielen, gut lesbaren Schriften, wenigen Aktionen pro Ansicht und 320 × 240 Pixel im Querformat. Die Hauptansicht zeigt eine sehr grosse Uhrzeit und nur einen Menü-Button. Bei Alarmen sind Beschriftungen wichtiger als Icons oder Farben allein.
+Designziel: minimalistisch und besonders seniorenfreundlich. Eine klare, kontrastreiche Oberfläche mit grossen Touch-Zielen, gut lesbaren Schriften, wenigen Aktionen pro Ansicht und 320 × 240 Pixel im Querformat. Die Hauptansicht zeigt eine sehr grosse Uhrzeit und den Erinnerungsstatus; das Menü wird über Taster 4 geöffnet. Nur bei nicht initialisierbarem GPIO-Menü-Taster erscheint ein Touch-Menüknopf als Ersatz. Bei Alarmen sind Beschriftungen wichtiger als Icons oder Farben allein.
 
 ### Funktionsumfang
 
@@ -783,6 +810,7 @@ Erfasste Bestätigungen sind Benutzerangaben und kein Nachweis der tatsächliche
 - [x] V0.5 / V0.5.1: VPS-Monitor, Dashboard und Push-Keepalive vom Anwender bestätigt
 - [x] V0.6.1: direkte WLAN-Profilverwaltung und Offline-TFT-Einrichtung implementiert
 - [x] V0.7: automatische Settings-Backups und lokaler Restore implementiert; End-to-End-Test ausstehend
+- [x] V0.7.1: Taster 3/4, Menü-Timeout und Alarmvorrang automatisiert getestet; GPIO/TFT am Gerät prüfen
 - [ ] WLAN-Wiederverbindung und Verhalten bei Internet-Ausfall verifizieren
 - [ ] Optional Read-only-Root-Dateisystem mit separatem beschreibbarem Datenbereich evaluieren
 - [ ] Gehäuse entwerfen und drucken

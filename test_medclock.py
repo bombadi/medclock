@@ -147,8 +147,8 @@ class MedClockTests(unittest.TestCase):
             self.assertEqual(s.history(status="confirmed"), [])
             self.assertEqual(s.history(day="2026-12-28"), [])
             state = AppState(missed_today=1, next_label="18:00", today="2026-12-29")
-            self.assertEqual(state.button_at((150, 146)), "review_latest")
-            self.assertTrue(state.activate("menu"))
+            self.assertEqual(state.button_at((150, 180)), "review_latest")
+            self.assertTrue(state.toggle_menu(100.0))
             self.assertTrue(state.activate("history_all"))
             self.assertEqual(state.screen, "calendar")
             self.assertTrue(state.activate("calendar_day:2026-12-29"))
@@ -202,7 +202,7 @@ class MedClockTests(unittest.TestCase):
             self.assertEqual(record["resolved_at"], now+ALARM_TIMEOUT+100)
             with self.assertRaises(RuntimeError):
                 s.resolve(review.id, "confirm_missed", now+ALARM_TIMEOUT+200)
-            state.activate("menu")
+            state.toggle_menu(100.0)
             state.activate("history_all")
             state.activate("calendar_day:2026-12-29")
             state.set_history(s.day_details("2026-12-29", now+ALARM_TIMEOUT+101))
@@ -333,7 +333,7 @@ class MedClockTests(unittest.TestCase):
 
     def test_volume_feedback_and_alarm_priority(self):
         state = AppState(missed_today=1)
-        self.assertTrue(state.activate("menu"))
+        self.assertTrue(state.toggle_menu(100.0))
         self.assertTrue(state.activate("volume"))
         self.assertTrue(state.activate("volume_up"))
         self.assertEqual(state.volume_request, 10)
@@ -356,6 +356,97 @@ class MedClockTests(unittest.TestCase):
         self.assertEqual(state.sound_key(110), 2)
         state.set_alarm(None)
         self.assertIsNone(state.sound_key(110))
+
+    def test_physical_menu_idle_timeout_and_protected_screens(self):
+        state=AppState(today="2026-12-29")
+        self.assertEqual(state.buttons(),())
+        self.assertFalse(state.activate("menu"))
+        self.assertTrue(state.toggle_menu(0))
+        self.assertEqual(state.menu_until,10)
+        self.assertFalse(state.expire_menu(9.99))
+        self.assertTrue(state.activate("history_all",now=8))
+        self.assertEqual(state.screen,"calendar")
+        self.assertFalse(state.expire_menu(17.99))
+        self.assertTrue(state.expire_menu(18))
+        self.assertEqual(state.screen,"home")
+        self.assertTrue(state.toggle_menu(20))
+        self.assertTrue(state.activate("volume",now=21))
+        state.volume_changed(DEFAULT_TONE,55,28)
+        self.assertFalse(state.expire_menu(37.99))
+        self.assertTrue(state.expire_menu(38))
+        self.assertTrue(state.toggle_menu(40))
+        self.assertTrue(state.toggle_menu(41))
+        self.assertEqual(state.screen,"home")
+        self.assertTrue(state.toggle_menu(42))
+        self.assertTrue(state.activate("volume",now=43))
+        self.assertTrue(state.activate("test_alarm",now=44))
+        self.assertEqual(state.sound_key(50),"test")
+        self.assertTrue(state.expire_menu(54))
+        self.assertIsNone(state.sound_key(54))
+        self.assertTrue(state.toggle_menu(60))
+        alarm=Alarm(1,"2026-12-29","08:00",("A",),"pending")
+        self.assertTrue(state.set_alarm(alarm))
+        self.assertFalse(state.expire_menu(80))
+        self.assertFalse(state.toggle_menu(80))
+        self.assertFalse(state.toggle_ip(80,"192.0.2.1"))
+        self.assertFalse(state.open_wifi_dialog())
+        self.assertEqual(state.screen,"alarm")
+        state.set_alarm(None)
+        state.review_return="home"
+        state.set_review(Alarm(2,"2026-12-29","08:00",("A",),"missed"))
+        self.assertFalse(state.expire_menu(100))
+        self.assertFalse(state.toggle_menu(100))
+        self.assertEqual(state.screen,"missed_alarm")
+
+    def test_network_button_short_hold_and_release_race(self):
+        from unittest.mock import MagicMock,patch
+        import sys
+        from medclock_network import NetworkButton
+        gpio=MagicMock()
+        now=[0.]
+        with patch.dict(sys.modules,{"gpiozero":gpio}),patch("medclock_network.time.monotonic",side_effect=lambda:now[0]):
+            btn=NetworkButton(22)
+            gpio.Button.assert_called_once_with(22,pull_up=True,bounce_time=.08,hold_time=3.,hold_repeat=False)
+            btn.on_press()
+            self.assertFalse(btn.consume_press())
+            now[0]=.4
+            btn.on_release()
+            self.assertEqual(btn.consume_press(),"short")
+            self.assertFalse(btn.consume_press())
+            now[0]=5
+            btn.on_press()
+            now[0]=8
+            btn.on_hold()
+            self.assertEqual(btn.consume_press(),"hold")
+            btn.on_hold()
+            btn.on_release()
+            self.assertFalse(btn.consume_press())
+            now[0]=10
+            btn.on_press()
+            now[0]=13.01
+            btn.on_release()  # release raced ahead of delayed hold callback
+            self.assertEqual(btn.consume_press(),"hold")
+            btn.on_hold()
+            self.assertFalse(btn.consume_press())
+            btn.close()
+
+    def test_network_navigation_and_touch_fallback(self):
+        state=AppState(wifi_level=3)
+        self.assertTrue(state.toggle_ip(1,"192.0.2.1"))
+        self.assertFalse(state.expire_ip(10.99))
+        self.assertTrue(state.expire_ip(11))
+        self.assertFalse(state.open_wifi_dialog())
+        state.wifi_level=0
+        self.assertTrue(state.open_wifi_dialog())
+        self.assertFalse(state.toggle_menu(13))
+        self.assertFalse(state.expire_menu(30))
+        state.screen="home"
+        state.wifi.cancel()
+        self.assertEqual(state.buttons(),())
+        state.menu_button_available=False
+        self.assertEqual([b.action for b in state.buttons()],["menu"])
+        self.assertTrue(state.activate("menu",now=40))
+        self.assertTrue(state.expire_menu(50))
 
     def test_menu_and_layout_hit_targets(self):
         state = AppState(screen="menu")

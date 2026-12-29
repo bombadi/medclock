@@ -2,6 +2,7 @@
 
 from dataclasses import dataclass, field
 from math import ceil
+import time
 from datetime import date, timedelta
 from medclock_calendar import DAY_LABELS, STATUS_LABELS, week_start
 from medclock_tones import DEFAULT_TONE, DEFAULT_VOLUME, VOLUME_STEP
@@ -26,8 +27,13 @@ class Button:
         return left <= x < left + width and top <= y < top + height
 
 
+MENU_TIMEOUT = 10.0
+MENU_SCREENS = frozenset(("menu", "volume", "test_alarm", "result", "time_status",
+                          "calendar", "history", "group_detail"))
+FALLBACK_MENU = Button("menu", "Menü", (12, 177, 296, 52), True)
+
 BUTTONS = {
-    "home": (Button("menu", "Menü", (12, 177, 296, 52), True),),
+    "home": (),
     "menu": (
         Button("history_all", "Verlauf", (12, 49, 296, 52), True),
         Button("volume", "Ton & Lautstärke", (12, 112, 296, 52)),
@@ -64,6 +70,8 @@ class AppState:
     result: str = ""
     ip_address: str = ""
     ip_until: float = 0.0
+    menu_until: float = 0.0
+    menu_button_available: bool = True
     alarm: object = None
     alarm_page: int = 0
     action_request: object = None
@@ -102,10 +110,14 @@ class AppState:
     def buttons(self):
         if self.screen.startswith("wifi_"):
             return self.wifi.buttons(self.screen,Button)
-        if self.screen == "home" and self.missed_today and not self.storage_error:
-            subtitle = f"Nächste: {self.next_label}" if self.next_label else "Details anzeigen"
-            return (Button("review_latest", f"Verpasst: {self.missed_today}", (12, 121, 296, 52),
-                           warning=True, subtitle=subtitle),) + BUTTONS["home"]
+        if self.screen == "home":
+            buttons = () if self.menu_button_available else (FALLBACK_MENU,)
+            if self.missed_today and not self.storage_error:
+                subtitle = f"Nächste: {self.next_label}" if self.next_label else "Details anzeigen"
+                rect = (12, 153, 296, 68) if self.menu_button_available else (12, 121, 296, 52)
+                return (Button("review_latest", f"Verpasst: {self.missed_today}", rect,
+                               warning=True, subtitle=subtitle),) + buttons
+            return buttons
         if self.screen == "calendar":
             buttons = []
             if self.calendar_start:
@@ -197,6 +209,7 @@ class AppState:
         self.review_page = 0
         self.volume_preview_until = 0
         self.screen = "missed_alarm"
+        self.menu_until = 0.0
 
     def finish_review(self):
         self.review_alarm = None
@@ -204,6 +217,7 @@ class AppState:
         self.review_page = 0
         self.action_request = None
         self.screen = self.review_return
+        self.menu_activity(time.monotonic())
         if self.screen == "history":
             # Reload to display a possible late confirmation.
             self.history_request = self.history_mode
@@ -211,6 +225,7 @@ class AppState:
     def volume_changed(self, tone, volume, tick):
         self.alarm_tone, self.volume = tone, volume
         self.volume_until = tick + 3
+        self.menu_activity(tick)
         # One short sample only. Actual reminder and test alarm have priority.
         if self.screen not in ("alarm", "test_alarm"):
             self.volume_preview_id += 1
@@ -244,6 +259,7 @@ class AppState:
                 self.screen = "alarm"
                 self.alarm_page = 0
                 self.ip_until = 0
+                self.menu_until = 0.0
                 self.action_request = None
                 self.volume_preview_until = 0
                 self.history_request = None
@@ -262,7 +278,7 @@ class AppState:
     def button_at(self, point):
         return next((b.action for b in self.buttons() if b.contains(point)), None)
 
-    def activate(self, action):
+    def activate(self, action, now=None):
         # Never dispatch actions that are not visible on the current screen.
         if not any(button.action == action for button in self.buttons()):
             return False
@@ -329,13 +345,47 @@ class AppState:
             self.screen = "result"
         else:
             self.screen = action
+        self.menu_activity(time.monotonic() if now is None else now)
         return True
+
+    def menu_activity(self, now):
+        """Only real interaction extends the timeout, not a redraw or DB read."""
+        self.menu_until = now + MENU_TIMEOUT if self.screen in MENU_SCREENS and self.alarm is None else 0.0
+
+    def leave_menu(self):
+        self.screen = "home"
+        self.menu_until = 0.0
+        self.ip_until = 0.0
+        self.calendar_request = None
+        self.history_request = None
+        self.review_request = None
+        self.volume_preview_until = 0.0
+
+    def toggle_menu(self, now):
+        if self.alarm is not None or self.screen in ("alarm","missed_alarm") or self.screen.startswith("wifi_"):
+            return False
+        if self.screen in MENU_SCREENS:
+            self.leave_menu()
+            return True
+        if self.screen in ("home", "ip"):
+            self.ip_until = 0.0
+            self.screen = "menu"
+            self.menu_activity(now)
+            return True
+        return False
+
+    def expire_menu(self, now):
+        if self.screen in MENU_SCREENS and self.alarm is None and self.menu_until and now >= self.menu_until:
+            self.leave_menu()
+            return True
+        return False
 
     def open_wifi_dialog(self):
         """Only start local recovery when WLAN is known to be disconnected."""
-        if self.wifi_level != 0 or self.screen not in ("home","menu","ip") or self.alarm is not None:
+        if self.wifi_level != 0 or self.screen not in MENU_SCREENS | {"home","ip"} or self.alarm is not None:
             return False
         self.screen=self.wifi.begin()
+        self.menu_until=0.0
         self.ip_until=0
         return True
 
@@ -355,8 +405,9 @@ class AppState:
             self.screen = "home"
             self.ip_until = 0.0
             return True
-        if self.screen not in ("home", "menu", "time_status"):
+        if self.alarm is not None or self.screen not in MENU_SCREENS | {"home"}:
             return False
+        self.menu_until = 0.0
         self.ip_address = address
         self.ip_until = now + 10.0
         self.screen = "ip"

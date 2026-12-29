@@ -4,6 +4,8 @@ import ipaddress
 import json
 from queue import Empty, SimpleQueue
 import subprocess
+import time
+from threading import Lock
 
 
 def local_ipv4(interface="wlan0"):
@@ -49,13 +51,45 @@ class IPButton:
         self.button.close()
 
 
-class HoldButton(IPButton):
-    """One event after three seconds, never on an ordinary short press."""
-    def __init__(self,pin=18):
+class NetworkButton(IPButton):
+    """Taster 3 emits either short on release or hold once after 3 seconds."""
+    HOLD_SECONDS = 3.0
+
+    def __init__(self, pin=22):
         from gpiozero import Button
-        self.pending=SimpleQueue()
-        self.button=Button(pin,pull_up=True,bounce_time=0.08,hold_time=3,hold_repeat=False)
-        self.button.when_held=self.on_press
+        self.pending = SimpleQueue()
+        self.lock = Lock()
+        self.pressed_at = None
+        self.hold_sent = False
+        self.button = Button(pin, pull_up=True, bounce_time=0.08,
+                             hold_time=self.HOLD_SECONDS, hold_repeat=False)
+        self.button.when_pressed = self.on_press
+        self.button.when_held = self.on_hold
+        self.button.when_released = self.on_release
+
+    def on_press(self):
+        with self.lock:
+            if self.pressed_at is None:
+                self.pressed_at = time.monotonic()
+                self.hold_sent = False
+
+    def on_hold(self):
+        with self.lock:
+            if (self.pressed_at is not None and not self.hold_sent
+                    and time.monotonic()-self.pressed_at >= self.HOLD_SECONDS - 0.1):
+                self.hold_sent = True
+                self.pending.put("hold")
+
+    def on_release(self):
+        with self.lock:
+            if self.pressed_at is None:
+                return
+            if not self.hold_sent:
+                # Handle a delayed hold callback or a release at the exact
+                # threshold without accidentally showing the IP first.
+                self.pending.put("hold" if time.monotonic()-self.pressed_at >= self.HOLD_SECONDS else "short")
+            self.pressed_at = None
+            self.hold_sent = False
 
 
 def wlan_network(interface):
