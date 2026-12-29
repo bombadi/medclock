@@ -1,0 +1,194 @@
+"""SQLite-backed daily reminders and grouped alarm occurrences."""
+
+from contextlib import contextmanager
+from dataclasses import dataclass
+from datetime import datetime, date, time as daytime, timedelta
+import json
+import os
+from pathlib import Path
+import re
+import sqlite3
+import time
+from zoneinfo import ZoneInfo
+
+ZONE = ZoneInfo("Europe/Zurich")
+LATE_WINDOW = 90
+SNOOZE_SECONDS = 5 * 60
+
+
+def data_dir():
+    return Path(os.environ.get("MEDCLOCK_DATA_DIR", Path.home() / ".local/share/medclock")).expanduser()
+
+
+def validate_reminder(name, hhmm):
+    name = name.strip()
+    if not name or len(name) > 42 or any(ord(c) < 32 for c in name):
+        raise ValueError("Medikamentenname: 1–42 Zeichen.")
+    if not re.fullmatch(r"(?:[01]\d|2[0-3]):[0-5]\d", hhmm):
+        raise ValueError("Bitte eine gültige Uhrzeit eingeben.")
+    return name, hhmm
+
+
+def scheduled_epoch(day, hhmm):
+    hour, minute = map(int, hhmm.split(":"))
+    local = datetime.combine(day, daytime(hour, minute), tzinfo=ZONE)
+    epoch = int(local.timestamp())
+    # A non-existent local time at the spring DST change is not a valid
+    # scheduled instant. It is recorded as missed, rather than silently moved.
+    real_local = datetime.fromtimestamp(epoch, ZONE)
+    valid = real_local.date() == day and real_local.strftime("%H:%M") == hhmm
+    return epoch, valid
+
+
+@dataclass(frozen=True)
+class Alarm:
+    id: int
+    day: str
+    hhmm: str
+    names: tuple
+    status: str
+
+
+class Store:
+    def __init__(self, directory=None):
+        self.directory = Path(directory) if directory else data_dir()
+        self.directory.mkdir(parents=True, exist_ok=True, mode=0o700)
+        self.path = self.directory / "medclock.sqlite3"
+        with self.connection() as db:
+            db.execute("PRAGMA journal_mode=WAL")
+            db.executescript("""
+                CREATE TABLE IF NOT EXISTS reminders (
+                    id INTEGER PRIMARY KEY, name TEXT NOT NULL,
+                    hhmm TEXT NOT NULL, enabled INTEGER NOT NULL DEFAULT 1,
+                    effective_from REAL NOT NULL, UNIQUE(name, hhmm)
+                );
+                CREATE TABLE IF NOT EXISTS occurrences (
+                    id INTEGER PRIMARY KEY, day TEXT NOT NULL, hhmm TEXT NOT NULL,
+                    scheduled_at INTEGER NOT NULL, names_json TEXT NOT NULL,
+                    status TEXT NOT NULL CHECK(status IN ('pending','snoozed','confirmed','missed')),
+                    snooze_until REAL, resolved_at REAL,
+                    UNIQUE(day, hhmm)
+                );
+            """)
+
+    @contextmanager
+    def connection(self):
+        db = sqlite3.connect(self.path, timeout=3)
+        db.row_factory = sqlite3.Row
+        try:
+            yield db
+            db.commit()
+        except Exception:
+            db.rollback()
+            raise
+        finally:
+            db.close()
+
+    def reminders(self):
+        with self.connection() as db:
+            return [dict(r) for r in db.execute("SELECT * FROM reminders ORDER BY hhmm,name")]
+
+    def save(self, name, hhmm, enabled=True, reminder_id=None, now=None):
+        name, hhmm = validate_reminder(name, hhmm)
+        now = time.time() if now is None else now
+        with self.connection() as db:
+            try:
+                if reminder_id is None:
+                    db.execute("INSERT INTO reminders(name,hhmm,enabled,effective_from) VALUES(?,?,?,?)",
+                               (name, hhmm, int(enabled), now))
+                else:
+                    result = db.execute("UPDATE reminders SET name=?,hhmm=?,enabled=?,effective_from=? WHERE id=?",
+                                        (name, hhmm, int(enabled), now, reminder_id))
+                    if result.rowcount != 1:
+                        raise ValueError("Erinnerung nicht gefunden.")
+            except sqlite3.IntegrityError as exc:
+                raise ValueError("Dieses Medikament ist zu dieser Uhrzeit bereits eingetragen.") from exc
+
+    def delete(self, reminder_id):
+        with self.connection() as db:
+            db.execute("DELETE FROM reminders WHERE id=?", (reminder_id,))
+            # Never alter an existing occurrence or acknowledgement snapshot.
+
+    def recover(self, now):
+        """On startup, old unresolved events are missed, not silently replayed."""
+        with self.connection() as db:
+            db.execute("""UPDATE occurrences SET status='missed',resolved_at=?
+                          WHERE status IN ('pending','snoozed')
+                          AND COALESCE(snooze_until,scheduled_at) < ?""",
+                       (now, now - LATE_WINDOW))
+
+    def scan(self, now):
+        """Create at most one immutable group per date/time.
+
+        Inspect today and yesterday only. New/edited schedules never trigger
+        retroactively. Longer offline gaps are not reconstructed in V0.2.
+        """
+        local = datetime.fromtimestamp(now, ZONE)
+        today = local.date()
+        with self.connection() as db:
+            db.execute("BEGIN IMMEDIATE")
+            rows = db.execute("SELECT * FROM reminders WHERE enabled=1 ORDER BY hhmm,name").fetchall()
+            grouped = {}
+            for row in rows:
+                grouped.setdefault(row["hhmm"], []).append(row)
+            for day in (today - timedelta(days=1), today):
+                for hhmm, group in grouped.items():
+                    epoch, valid = scheduled_epoch(day, hhmm)
+                    if epoch > now:
+                        continue
+                    names = [r["name"] for r in group if r["effective_from"] <= epoch]
+                    if not names:
+                        continue
+                    status = "pending" if valid and now - epoch <= LATE_WINDOW else "missed"
+                    db.execute("""INSERT OR IGNORE INTO occurrences
+                                  (day,hhmm,scheduled_at,names_json,status,resolved_at)
+                                  VALUES(?,?,?,?,?,?)""",
+                               (day.isoformat(), hhmm, epoch, json.dumps(names, ensure_ascii=False),
+                                status, now if status == "missed" else None))
+            db.execute("""UPDATE occurrences SET status='missed',resolved_at=?
+                          WHERE day < ? AND status IN ('pending','snoozed')
+                          AND COALESCE(snooze_until,scheduled_at) < ?""",
+                       (now, today.isoformat(), now - LATE_WINDOW))
+            active = db.execute("""SELECT * FROM occurrences WHERE status='pending'
+                                  OR (status='snoozed' AND snooze_until<=?)
+                                  ORDER BY scheduled_at,id LIMIT 1""", (now,)).fetchone()
+            missed = db.execute("SELECT COUNT(*) FROM occurrences WHERE day=? AND status='missed'",
+                                (today.isoformat(),)).fetchone()[0]
+            next_label = ""
+            candidates = []
+            for day in (today, today + timedelta(days=1)):
+                for hhmm, group in grouped.items():
+                    epoch, valid = scheduled_epoch(day, hhmm)
+                    if valid and epoch > now and any(r["effective_from"] <= epoch for r in group):
+                        candidates.append((epoch, hhmm, day))
+            snooze = db.execute("SELECT MIN(snooze_until) FROM occurrences WHERE status=\'snoozed\' AND snooze_until>?", (now,)).fetchone()[0]
+            if snooze is not None and (not candidates or snooze < min(candidates)[0]):
+                next_label = datetime.fromtimestamp(snooze, ZONE).strftime("%H:%M") + " (später)"
+            elif candidates:
+                _, hhmm, day = min(candidates)
+                next_label = hhmm if day == today else f"Morgen {hhmm}"
+            alarm = None if active is None else Alarm(
+                active["id"], active["day"], active["hhmm"], tuple(json.loads(active["names_json"])), active["status"])
+            return alarm, next_label, missed
+
+    def resolve(self, alarm_id, action, now):
+        with self.connection() as db:
+            if action == "confirm":
+                result = db.execute("""UPDATE occurrences SET status='confirmed',resolved_at=?,snooze_until=NULL
+                    WHERE id=? AND status IN ('pending','snoozed')""", (now, alarm_id))
+            elif action == "snooze":
+                result = db.execute("""UPDATE occurrences SET status='snoozed',snooze_until=?
+                    WHERE id=? AND status IN ('pending','snoozed')""", (now + SNOOZE_SECONDS, alarm_id))
+            else:
+                raise ValueError("Unknown alarm action")
+            if result.rowcount != 1:
+                raise RuntimeError("Erinnerung nicht mehr verfügbar.")
+
+    def history(self, limit=30):
+        with self.connection() as db:
+            result = []
+            for row in db.execute("SELECT * FROM occurrences ORDER BY scheduled_at DESC,id DESC LIMIT ?", (limit,)):
+                entry = dict(row)
+                entry["names"] = json.loads(entry.pop("names_json"))
+                result.append(entry)
+            return result
