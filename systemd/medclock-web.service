@@ -1,10 +1,11 @@
 [Unit]
 Description=MedClock – Lokales WLAN-Webinterface
-After=local-fs.target network.target
+After=local-fs.target medclock.service network.target
 StartLimitIntervalSec=0
 
 [Service]
 Type=notify
+Nice=5
 NotifyAccess=main
 User=@USER@
 WorkingDirectory=@REPO@

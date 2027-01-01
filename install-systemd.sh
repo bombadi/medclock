@@ -30,17 +30,24 @@ done
 
 tmp="$(mktemp -d)"
 trap 'rm -rf -- "$tmp"' EXIT
-for unit in medclock.service medclock-web.service; do
+for unit in medclock-rtc.service medclock-rtc-refresh.service medclock-rtc-refresh.timer medclock.service medclock-web.service; do
     sed -e "s|@USER@|$user|g" -e "s|@REPO@|$repo|g" -e "s|@HOME@|$home|g" \
         "$repo/systemd/$unit" > "$tmp/$unit"
 done
-systemd-analyze verify "$tmp/medclock.service" "$tmp/medclock-web.service"
+systemd-analyze verify "$tmp/"*.service "$tmp/"*.timer
+
+# Install the standalone helper to a root-owned path, never execute user-repo
+# Python as root at boot. Stage and fsync before replacing.
+sudo install -d -m 0755 /usr/local/libexec
+sudo install -m 0644 -o root -g root "$repo/medclock_rtc.py" /usr/local/libexec/.medclock-rtc.py.new
+sudo sync -f /usr/local/libexec/.medclock-rtc.py.new
+sudo mv -fT /usr/local/libexec/.medclock-rtc.py.new /usr/local/libexec/medclock-rtc.py
 
 # Do not modify PID 1's hardware watchdog configuration during setup.
 # Stage, flush and atomically replace each unit so a reset cannot leave
 # a truncated unit file (systemd treats empty units as masked).
 echo "Installiere systemd-Dienste ..."
-for unit in medclock.service medclock-web.service; do
+for unit in medclock-rtc.service medclock-rtc-refresh.service medclock-rtc-refresh.timer medclock.service medclock-web.service; do
     staged="/etc/systemd/system/.$unit.medclock-new"
     sudo install -m 0644 "$tmp/$unit" "$staged"
     sudo sync -f "$staged"
@@ -49,7 +56,8 @@ done
 sync
 echo "Systemd-Konfiguration wird neu geladen (Hardware-Watchdog unverändert) ..."
 sudo systemctl daemon-reload
-sudo systemctl enable medclock.service medclock-web.service
+sudo systemctl enable medclock.service medclock-web.service medclock-rtc-refresh.timer
+sudo systemctl start medclock-rtc-refresh.timer
 # Restart also applies new units on an update; never delete or move user data.
 sudo systemctl restart medclock.service medclock-web.service
 sync

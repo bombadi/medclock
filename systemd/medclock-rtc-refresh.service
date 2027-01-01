@@ -1,0 +1,11 @@
+[Unit]
+Description=MedClock – DS3231 nach erfolgreichem NTP-Abgleich aktualisieren
+After=medclock.service network.target
+ConditionPathExists=/var/lib/medclock-rtc/commissioned
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/python3 -I /usr/local/libexec/medclock-rtc.py refresh
+Nice=5
+TimeoutStartSec=15s
+UMask=0022

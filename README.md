@@ -1,17 +1,17 @@
 # MedClock
 
-Ein eigenständiger Medikamentenwecker mit Raspberry Pi Zero W, 2,8″ Adafruit PiTFT-Touchscreen und WLAN-basierter Zeitsynchronisation (NTP).
+Ein eigenständiger Medikamentenwecker mit Raspberry Pi Zero W, 2,8″ Adafruit PiTFT-Touchscreen und optionaler DS3231-Hardwareuhr mit WLAN-basierter Zeitsynchronisation (NTP).
 
-**Projektstatus:** V0.7.2 – GPIO 17 für Taster 4 korrigiert; Hauptbildschirm ohne Menü-Schaltfläche, Taster 3 für Netzwerk, Taster 4 für Menü mit 10 Sekunden Inaktivität. Automatische Konfigurationssicherungen wie V0.7. Hardware-Watchdog bleibt deaktiviert. End-to-End-Tests auf Pi und VPS ausstehend.
+**Projektstatus:** V0.8 – optionale DS3231, lokale Erinnerungen vor WLAN, nachgelagerte Web-/VPS-Dienste. Alle bisherigen Funktionen bleiben erhalten. Hardware-Watchdog unverändert; Kaltstart- und Hardwaretests auf dem Pi ausstehend.
 
-**Aktuelle Installation:** siehe [V0.4 – Betriebssicherheit](#v04--betriebssicherheit). **Update bei bereits eingerichteten Diensten:** siehe [V0.7.1 – Taster und Menü](#v071--taster-und-menü) und bei noch nicht installiertem Backup [V0.7 – automatische Backups](#v07--automatische-backups). Optional: [Monitor einrichten und Dashboard aktivieren](monitor/README.md).
+**V0.8-Update:** [RTC und schnellerer Start](#v08--rtc-und-schnellerer-start). **Aktuelle Installation:** siehe [V0.4 – Betriebssicherheit](#v04--betriebssicherheit). **Update bei bereits eingerichteten Diensten:** siehe [V0.7.1 – Taster und Menü](#v071--taster-und-menü) und bei noch nicht installiertem Backup [V0.7 – automatische Backups](#v07--automatische-backups). Optional: [Monitor einrichten und Dashboard aktivieren](monitor/README.md).
 
 ## Ziel
 
 MedClock soll sich wie ein dediziertes Embedded-Gerät verhalten: Strom anschliessen, Uhr anzeigen, Erinnerungen auslösen und die Einnahme per Touch bestätigen.
 
 - Betrieb ohne Desktop-Umgebung, Window Manager oder Browser
-- Automatische WLAN-Verbindung und Internet-Zeitsynchronisation nach dem Start; kein RTC-Modul
+- Optionale DS3231 als lokale Zeitquelle; WLAN und NTP nach dem Displaystart
 - Einfache Medikamentenplanung mit Namen und Erinnerungszeiten über ein intuitives Webinterface am Laptop im lokalen WLAN
 - Bedienung am Gerät auf Uhr, Erinnerung und Bestätigung konzentrieren; eine Hardwaretaste blendet temporär die WLAN-IP ein
 - Automatischer Start und Neustart der Applikation
@@ -23,7 +23,7 @@ MedClock soll sich wie ein dediziertes Embedded-Gerät verhalten: Strom anschlie
 | --- | --- |
 | Raspberry Pi Zero W | Erste Generation, ARMv6, 512 MB RAM |
 | Adafruit PiTFT 2,8″ | Touchscreen, 320 × 240 Pixel im Querformat |
-| WLAN / NTP | Zeit aus dem Internet; das RTC-Modul entfällt aus Platzgründen |
+| WLAN / NTP | DS3231 optional; NTP gleicht die Uhrzeit im Hintergrund ab |
 | USB-Lautsprecher | Erkannt und mit ALSA erfolgreich getestet (`USB Audio Device`, Karte-ID `Device`) |
 | microSD-Karte | Raspberry Pi OS und Applikation |
 | 5-V-USB-Netzteil | Dauerhafte Stromversorgung |
@@ -284,7 +284,7 @@ Die IP wird lokal ermittelt; bei fehlender WLAN-IP wird dies angezeigt. Das Webi
 
 ## Phase 2: WLAN und NTP (geplant)
 
-Das RTC-Modul entfällt aus Platzgründen. Der Raspberry Pi bleibt im WLAN und nutzt die Internet-Zeit.
+Die DS3231 ist seit V0.8 optional. Ohne eingerichtete RTC benötigt MedClock weiterhin eine beim aktuellen Boot bestätigte NTP-Zeit.
 
 ```bash
 sudo timedatectl set-timezone Europe/Zurich
@@ -350,6 +350,62 @@ sudo systemctl restart medclock medclock-web
 ```
 
 Kein Neustart nötig; keine Änderung am Hardware-Watchdog. 20 automatisierte Tests, inklusive Tagesablauf, Mitternacht mit Schlummerfunktion, Gruppierung, Kalenderfarben, Navigation und Signalauswertung; die tatsächliche Darstellung und Netzwerkprüfung müssen auf dem Gerät getestet werden. Das Jinja-Webtemplate wurde mit Beispieldaten gerendert, der Flask-/Waitress-End-to-End-Test steht noch aus.
+
+## V0.8 – RTC und schnellerer Start
+
+Ziel: Die Uhr und Erinnerungen funktionieren mit einer gültigen DS3231 auch ohne WLAN. Die Raspberry-Pi-OS-Installation und der separate Branch `embedded-linux` bleiben zwei unabhängige Entwicklungswege.
+
+### Update auf dem vorhandenen Raspberry Pi
+
+Nur mit korrekt verdrahtetem, einwandfreiem RTC-Modul fortfahren. Ein zuvor überhitztes Modul nicht für den endgültigen Einsatz verwenden. Die DS3231 liegt auf dem I²C-Bus 1 bei `0x68`, der Touchcontroller bei `0x38`. Bei einer aufgesteckten Mini-RTC vor dem Anschluss die Pinbelegung der PiTFT-Kopierleiste durchmessen, **3,3 V** verwenden. Unter `[all]` in `/boot/firmware/config.txt` müssen (falls nicht vorhanden) `dtparam=i2c_arm=on` und `dtoverlay=i2c-rtc,ds3231` stehen. Nach einer Overlay-Änderung neu starten und `timedatectl` sowie `ls -l /dev/rtc*` prüfen.
+
+```bash
+cd ~/medclock
+git pull --ff-only
+sudo apt install -y util-linux-extra
+python3 -m unittest -v test_rtc test_medclock test_wifi test_monitor test_dashboard test_backup
+bash install-systemd.sh
+```
+
+Wenn Monitoring und automatische Backups bereits installiert sind, ihre geänderten Hintergrunddienst-Units ebenfalls übernehmen:
+
+```bash
+bash install-monitor.sh
+```
+
+**Einmalig**, bei nachweislich korrekt per NTP synchronisierter Uhrzeit und funktionierender RTC:
+
+```bash
+timedatectl
+sudo /usr/bin/python3 -I /usr/local/libexec/medclock-rtc.py commission
+sync
+sudo reboot
+```
+
+Die Einrichtung ist bewusst opt-in: Ohne den bei erfolgreichem RTC-Schreib-/Lesetest angelegten root-eigenen Zeitanker in `/var/lib/medclock-rtc/commissioned` bleibt das bisherige NTP-Verhalten erhalten. Ein bloss vorhandenes `/dev/rtc0` oder eine plausible Systemzeit reicht nicht als Freigabe. Der Helper wählt explizit das DS3231-Gerät auf I²C1/0x68, prüft den Kernel auf Oszillator-/Zeitfehler und das gelesene Datum gegen den letzten bestätigten Zeitanker bzw. den gespeicherten Systemzeitstand. Bei fehlender RTC, ungültigem Datum oder fehlgeschlagenem Lesen wird NTP benötigt. Maximal 366 Tage seit dem letzten NTP-basierten RTC-Abgleich werden offline akzeptiert. Der Refresh-Timer versucht nach zwei Minuten und danach täglich einen Abgleich, ausschliesslich wenn NTP tatsächlich synchronisiert ist. Die lokale UI und der Monitor verwenden dieselbe bootgebundene Bestätigung; die Hardware-Watchdog-Konfiguration bleibt unangetastet.
+
+### Startreihenfolge und Kontrolle
+
+1. Optionaler RTC-Helper (max. 8 s Start-Timeout, ohne RTC-Einrichtung übersprungen).
+2. MedClock öffnet TFT und Touch, initialisiert die lokale Datenbank und zeichnet den ersten Bildschirm. Nur bei bestätigter Uhrzeit werden Erinnerungen freigegeben.
+3. Erst nach `READY=1` der GUI (oder bei fehlgeschlagenem Start) wird NetworkManager regulär gestartet. Kein hartes Requires zwischen GUI und Netzwerk; bei GUI-Fehler ist die Verzögerung durch den Start-Timeout (45 s) begrenzt, damit SSH zur Fehlerbehebung erreichbar bleibt. NTP bleibt aktiviert.
+4. Webinterface, Monitor und Backup werden nach der GUI gestartet; niedrigerer CPU-Scheduling-Vorrang (`Nice=5`), kein Warten auf `network-online.target` bei den VPS-Sendern. Offline-Fehler werden wie bisher im Hintergrund erneut versucht.
+
+```bash
+systemctl status medclock-rtc medclock medclock-web --no-pager
+journalctl -b -u medclock-rtc -u medclock -u NetworkManager -o short-monotonic --no-pager
+systemd-analyze critical-chain medclock.service
+systemd-analyze
+```
+
+Für den Kaltstarttest geordnet herunterfahren, Netzteil trennen, WLAN am Router vorübergehend nicht erreichbar machen (nicht per SSH den Netzwerkdienst deaktivieren). Nach zwei Minuten wieder einschalten. Zeit, Erinnerungsstatus und einen fiktiven Testtermin direkt am TFT prüfen. Anschliessend WLAN wieder verfügbar machen und Webinterface, VPS-Keepalive und RTC-Refresh kontrollieren. Es gibt ohne Notstrom weiterhin keine Alarme während des Stromausfalls. Bootzeit und tatsächliche Hardwarefunktion sind auf dem Pi zu messen.
+
+RTC-Freigabe bei Bedarf wieder deaktivieren (NTP-Fallback beim nächsten Boot):
+
+```bash
+sudo mv /var/lib/medclock-rtc/commissioned /var/lib/medclock-rtc/commissioned.disabled
+sudo reboot
+```
 
 ## V0.7.1 – Taster und Menü
 
@@ -588,7 +644,7 @@ Fehlendes WLAN oder fehlende NTP-Bestätigung sind erwartete Zustände und werde
 
 ### Stromausfall und Wiederherstellung
 
-- Ohne Batterie gibt es während des Stromausfalls keine Erinnerungen. Nach einem vollständigen Neustart muss NTP erneut erfolgreich sein; bis dahin bleibt die Alarmplanung inaktiv und das Display warnt.
+- Ohne Batterie gibt es während des Stromausfalls keine Erinnerungen. Nach einem vollständigen Neustart muss die Zeit erneut bestätigt sein (eingerichtete, validierte DS3231 oder NTP); bis dahin bleibt die Alarmplanung inaktiv und das Display warnt.
 - Nach bestätigter Zeit im selben OS-Boot darf die GUI bei WLAN-Ausfall weiterlaufen, auch wenn nur die Anwendung neu startet. Eine Boot-ID verhindert, dass eine alte Bestätigung nach Stromausfall als frisch gilt.
 - Bereits bestätigte Ereignisse bleiben bestätigt. Seit V0.4.5 werden nur noch heute gültige offene Erinnerungen bis 15 Minuten nach Fälligkeit wieder angezeigt; ab Mitternacht verfallen alle offenen Termine des Vortags. Nicht fällige Schlummerzeiten bleiben innerhalb desselben Tages erhalten.
 - Der Scheduler speichert einen Fortschrittszeitpunkt transaktional, höchstens einmal pro Minute. Nach einem bereits erfolgten Scan werden Lücken bis zu 30 zurückliegende Kalendertage plus heute anhand der weiterhin aktiven, unveränderten Zeitpläne rekonstruiert. Beim ersten Start nach dem V0.3-Update beginnt die automatische Erfassung wie bisher mit gestern. Gelöschte/geänderte Zeitpläne und ältere Lücken lassen sich ohne frühere Konfigurationshistorie nicht vollständig rekonstruieren.
@@ -632,6 +688,7 @@ V0.4 wurde mit zehn automatisierten Tests, Python-Syntaxprüfung, Bash-Syntaxpr�
 - **V0.7** automatische Konfigurationsbackups (letzte fünf auf dem VPS), Vorschau und lokal bestätigter Restore; manueller Backup-Knopf.
 - **V0.7.1** Netzwerkfunktionen auf Taster 3, physisches Menü auf Taster 4, automatischer Menü-Timeout und grössere Uhr.
 - **V0.7.2** Korrektur der physischen Menütaste auf BCM GPIO 17.
+- **V0.8** Optionale DS3231 und lokaler Display-/Erinnerungsstart vor WLAN; NTP-Fallback.
 - **V1.0** Dauertest und Fehlersimulation. Keine Batterie, kein Nachtmodus.
 
 ## V0.3: Zehn Alarmtöne und Lautstärke
@@ -822,7 +879,7 @@ WLAN bleibt sowohl während der Entwicklung als auch im Betrieb aktiv. Das Webin
 
 MedClock ist ein DIY-Erinnerungsgerät in Entwicklung und kein validiertes Medizinprodukt. Bis zur zuverlässigen Erprobung muss eine unabhängige Erinnerung bestehen bleiben.
 
-Bei einem Stromausfall kann der Wecker ohne eigene Notstromversorgung keine Erinnerung auslösen. Da keine RTC vorhanden ist, muss die Zeit nach Neustart erneut zuverlässig synchronisiert werden. Bei fehlender Zeitbasis muss die Oberfläche deutlich warnen, statt einen fehlerhaften Alarmzustand als normal darzustellen. Beim Neustart müssen verpasste Erinnerungen sichtbar gemacht werden. Zeit-, Netzwerk-, Konfigurations- und Speicherfehler dürfen nicht unbemerkt zu stillen Ausfällen führen.
+Bei einem Stromausfall kann der Wecker ohne eigene Notstromversorgung keine Erinnerung auslösen. Nach Neustart muss die Zeit aus der validierten DS3231 oder NTP stammen. Bei fehlender Zeitbasis muss die Oberfläche deutlich warnen, statt einen fehlerhaften Alarmzustand als normal darzustellen. Beim Neustart müssen verpasste Erinnerungen sichtbar gemacht werden. Zeit-, Netzwerk-, Konfigurations- und Speicherfehler dürfen nicht unbemerkt zu stillen Ausfällen führen.
 
 ## Referenzen
 

@@ -1,6 +1,8 @@
 [Unit]
 Description=MedClock – Display und lokale Erinnerungen
-After=local-fs.target
+Wants=medclock-rtc.service
+After=local-fs.target medclock-rtc.service
+Before=NetworkManager.service medclock-web.service
 StartLimitIntervalSec=0
 
 [Service]

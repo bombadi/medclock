@@ -1,10 +1,10 @@
 [Unit]
 Description=MedClock – automatische Konfigurationssicherung
-After=network-online.target medclock.service
-Wants=network-online.target
+After=network.target medclock.service
 
 [Service]
 Type=simple
+Nice=5
 User=@USER@
 WorkingDirectory=@HOME@/medclock
 EnvironmentFile=/etc/medclock-monitor.env

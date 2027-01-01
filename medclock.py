@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""MedClock V0.7.2 — on-device reminder and alarm prototype."""
+"""MedClock V0.8 — on-device reminder and alarm prototype."""
 
 import argparse
 from datetime import datetime, date, timedelta
@@ -28,8 +28,8 @@ from evdev import ecodes
 class TimeConfirmation:
     """Asynchronous check for a successful time sync since startup.
 
-    After NTP confirmation, validity is retained for the current OS boot.
-    A full reboot requires new NTP confirmation.
+    RTC or NTP confirmation is retained for the current OS boot.
+    A full reboot requires a newly validated time source.
     """
 
     def __init__(self):
@@ -206,7 +206,6 @@ def main():
         stride = framebuffer_stride(args.device)
         fd = os.open(args.device, os.O_WRONLY)
         state = AppState()
-        network_status = NetworkStatus(args.network_interface)
         controller = TouchController(touch, state)
         wifi_client = WifiClient()
         next_wifi_status = 0.0
@@ -232,7 +231,7 @@ def main():
                     print(f"Lautstärke {delta:+}%: BCM GPIO {pin}", flush=True)
                 except Exception as exc:
                     print(f"WARNING: Volume button GPIO {pin} unavailable: {exc}", flush=True)
-        print(f"MedClock V0.7.2: {args.device}, {touch.name}")
+        print(f"MedClock V0.8: {args.device}, {touch.name}")
         print("Experimental reminder prototype. Ctrl+C ends the program.")
         try:
             store = Store()
@@ -270,7 +269,8 @@ def main():
             tick = time.monotonic()
             if clock.confirmed:
                 state.today = datetime.now(ZONE).date().isoformat()
-            state.wifi_level, state.internet = network_status.latest
+            if network_status is not None:
+                state.wifi_level, state.internet = network_status.latest
             if state.alarm is not None and state.alarm.day != state.today:
                 state.set_alarm(None)
                 controller.pressed = None
@@ -436,12 +436,15 @@ def main():
             # A hung event loop, database access or framebuffer write cannot
             # be hidden by a watchdog thread.
             status = ("Speicherfehler" if state.storage_error else
-                      "Warte auf NTP" if not clock.confirmed else
+                      "Warte auf gültige Uhrzeit" if not clock.confirmed else
                       "Tonfehler" if state.audio_failed else
                       "Erinnerungen aktiv" if recovered else "Initialisierung")
             if not ready:
                 watchdog.ready(status)
                 ready = True
+                # NetworkManager may now start; avoid competing with the
+                # first local frame and scheduler scan.
+                network_status = NetworkStatus(args.network_interface)
             elif status != last_status:
                 watchdog.status(status)
             last_status = status

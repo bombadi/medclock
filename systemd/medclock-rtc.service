@@ -1,0 +1,12 @@
+[Unit]
+Description=MedClock – optionale DS3231-Zeitbasis
+After=local-fs.target
+Before=medclock.service NetworkManager.service
+ConditionPathExists=/var/lib/medclock-rtc/commissioned
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/python3 -I /usr/local/libexec/medclock-rtc.py boot
+RemainAfterExit=yes
+TimeoutStartSec=8s
+UMask=0022

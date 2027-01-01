@@ -6,6 +6,7 @@ from medclock_store import data_dir
 
 BOOT_ID = Path("/proc/sys/kernel/random/boot_id")
 SYNC_FLAG = Path("/run/systemd/timesync/synchronized")
+RTC_FLAG = Path("/run/medclock-rtc-confirmed")
 
 
 def boot_id():
@@ -21,6 +22,11 @@ def confirmed_this_boot(directory=None):
     identity = boot_id()
     if not identity:
         return False
+    try:
+        if RTC_FLAG.read_text().strip() == identity:
+            return True
+    except OSError:
+        pass
     try:
         return (Path(directory or data_dir()) / "clock-boot-id").read_text().strip() == identity
     except OSError:

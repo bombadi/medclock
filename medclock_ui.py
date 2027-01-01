@@ -246,7 +246,7 @@ class MedClockUI:
                 self.text(surface, "Seit Gerätestart", (160, 118), 27, SECONDARY)
             else:
                 self.text(surface, "Zeit nicht bestätigt", (160, 77), 31, WARNING)
-                self.text(surface, "WLAN und NTP", (160, 115), 27)
+                self.text(surface, "RTC oder WLAN/NTP", (160, 115), 27)
                 self.text(surface, "prüfen.", (160, 141), 27)
 
         for button in state.buttons():
